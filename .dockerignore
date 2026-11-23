@@ -1,0 +1,9 @@
+# 이미지 빌드 컨텍스트에서 제외 (비밀값과 대용량 파일이 Docker 데몬으로 넘어가지 않게)
+.env
+.git
+logs/
+**/__pycache__/
+.venv/
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/

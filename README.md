@@ -1,0 +1,96 @@
+# disclosure-pulse
+
+> **공시 유형별로, 공시가 나온 뒤 주가가 어떻게 움직였나?**
+
+DART 공시와 국내 주식 시세를 수집해 위 질문에 답할 수 있는 **믿고 쓸 수 있는 데이터**를 만드는 데이터 파이프라인 프로젝트입니다.
+대시보드보다 데이터의 정확성(중복·유실·멱등성)과 그 설계 근거에 초점을 둡니다.
+
+## 목적
+
+- 배치(Airflow + dbt)와 스트리밍(Kafka) 파이프라인을 직접 설계·운영
+- 지연·유실·중복 같은 파이프라인 장애를 재현하고 해결 과정을 기록 ([docs/incidents/](docs/incidents/))
+- 부하 상황에서 병목을 진단하고 개선 전후를 수치로 비교
+
+## 아키텍처
+
+<!-- TODO: 단계가 진행되면 다이어그램과 설계 이유를 채운다 -->
+
+```
+수집 → raw(원천 그대로) → staging(정제·중복 제거) → mart(분석용) → 대시보드·알림
+```
+
+| 구분 | 구성 | 상태 |
+|---|---|---|
+| 배치 | Airflow가 매일 장 마감 후 종목·일별 시세·DART 공시 수집 | 예정 |
+| 변환 | dbt (staging / mart) | 예정 |
+| 스트리밍 | 업비트 웹소켓 → Kafka → 컨슈머 | 예정 |
+| 웨어하우스 | 로컬 Postgres → BigQuery 이전 | 로컬 Postgres |
+
+## 디렉터리 구조
+
+```
+dags/            Airflow DAG (오케스트레이션만 담당)
+ingestion/       외부 API 수집 코드
+dbt/             staging / mart 변환 모델과 테스트
+streaming/       Kafka 프로듀서·컨슈머
+tools/           재생(replay)·부하 테스트 등 보조 도구
+docs/incidents/  장애·부하 실험 보고서
+```
+
+## 로컬 실행 방법
+
+### 준비물
+
+- Docker Desktop (메모리 4GB 이상 할당 권장)
+
+### 1. 환경 변수 파일 만들기
+
+```bash
+cp .env.example .env
+```
+
+`.env`의 `AIRFLOW_FERNET_KEY`, `AIRFLOW_JWT_SECRET`은 비어 있으면 실행되지 않습니다. 아래 명령으로 생성해 채웁니다.
+
+```bash
+python3 -c "import base64,os; print(base64.urlsafe_b64encode(os.urandom(32)).decode())"  # AIRFLOW_FERNET_KEY
+python3 -c "import secrets; print(secrets.token_urlsafe(32))"                            # AIRFLOW_JWT_SECRET
+```
+
+### 2. 실행
+
+```bash
+docker compose up -d --build
+```
+
+첫 실행은 이미지 빌드와 DB 초기화 때문에 몇 분 걸립니다. 상태 확인:
+
+```bash
+docker compose ps
+```
+
+`airflow-init`은 `Exited (0)`, 나머지는 `healthy`면 정상입니다.
+
+### 3. 접속
+
+| 대상 | 주소 | 계정 |
+|---|---|---|
+| Airflow UI | http://localhost:8080 | `.env`의 `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD` |
+| 적재용 DB (Postgres) | `localhost:5433` | `.env`의 `WAREHOUSE_DB_*` |
+
+### 4. 종료
+
+```bash
+docker compose down      # 컨테이너만 정리 (데이터 유지)
+docker compose down -v   # DB 볼륨까지 삭제 (완전 초기화)
+```
+
+## 시간대 주의
+
+- Airflow 기본 시간대는 `Asia/Seoul`(KST)로 설정되어 있어, DAG 스케줄은 KST 기준으로 해석됩니다.
+- Airflow 내부 저장값은 항상 UTC입니다. UI 표시 시간대는 UI의 사용자 설정에서 바꿀 수 있습니다.
+- DAG의 `start_date`는 `pendulum.datetime(..., tz="Asia/Seoul")`처럼 시간대를 명시합니다. `pendulum.datetime`의 기본 시간대는 UTC라서, 생략하면 위 설정이 무시되고 cron이 UTC로 해석됩니다.
+- 처리 대상 날짜는 현재 시각이 아니라 Airflow 실행 날짜(logical date) 기준으로 정합니다 (재실행 시 결과가 같도록).
+
+## 진행 상황
+
+단계별 계획과 설계 결정은 [AGENTS.md](AGENTS.md)에서 관리합니다.

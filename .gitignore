@@ -1,0 +1,25 @@
+# 비밀값 (공개 레포: 절대 커밋 금지)
+.env
+.env.*
+!.env.example
+
+# Airflow 런타임 산출물
+logs/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# dbt 산출물
+dbt/target/
+dbt/dbt_packages/
+dbt/logs/
+
+# 로컬 도구·OS
+.claude/settings.local.json
+.idea/
+.vscode/
+.DS_Store
