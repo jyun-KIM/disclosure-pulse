@@ -21,7 +21,7 @@ DART 공시와 국내 주식 시세를 수집해 위 질문에 답할 수 있는
 
 | 구분 | 구성 | 상태 |
 |---|---|---|
-| 배치 | Airflow가 매일 장 마감 후 종목·일별 시세·DART 공시 수집 | 예정 |
+| 배치 | Airflow `daily_batch`가 평일 14:00 KST에 직전 거래일 데이터 수집 (시세는 D+1 영업일 13시 이후 공개) | 일별 시세 ✅ / DART 공시 예정 |
 | 변환 | dbt (staging / mart) | 예정 |
 | 스트리밍 | 업비트 웹소켓 → Kafka → 컨슈머 | 예정 |
 | 웨어하우스 | 로컬 Postgres → BigQuery 이전 | 로컬 Postgres |
@@ -30,11 +30,14 @@ DART 공시와 국내 주식 시세를 수집해 위 질문에 답할 수 있는
 
 ```
 dags/            Airflow DAG (오케스트레이션만 담당)
-ingestion/       외부 API 수집 코드
+ingestion/       외부 API 수집 코드 (Airflow 비의존)
+  config/        API 한도·재시도, 휴장일 예외, Airflow pool 설정
+  ddl/           raw 테이블 정의 (DAG가 매 실행 시 반복 적용)
 dbt/             staging / mart 변환 모델과 테스트
 streaming/       Kafka 프로듀서·컨슈머
 tools/           재생(replay)·부하 테스트 등 보조 도구
-docs/incidents/  장애·부하 실험 보고서
+tests/           ingestion 단위 테스트
+docs/            데이터 모델(data-model.md), 장애·부하 실험 보고서(incidents/)
 ```
 
 ## 로컬 실행 방법
@@ -76,6 +79,29 @@ docker compose ps
 |---|---|---|
 | Airflow UI | http://localhost:8080 | `.env`의 `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD` |
 | 적재용 DB (Postgres) | `localhost:5433` | `.env`의 `WAREHOUSE_DB_*` |
+
+### 수동 실행 (특정 날짜 수집)
+
+Airflow UI에서 `daily_batch` → Trigger → `target_date`에 날짜(YYYY-MM-DD) 입력. 또는:
+
+```bash
+docker compose exec airflow-scheduler airflow dags trigger daily_batch -c '{"target_date":"2026-11-20"}'
+```
+
+DAG는 처음에 일시정지(paused) 상태로 만들어지므로, UI에서 켜야 실행됩니다. 켜는 순간 가장 최근 예정 시각분이 한 번 실행됩니다.
+
+적재 결과 확인:
+
+```bash
+docker compose exec warehouse-db psql -U warehouse -d warehouse -c "select target_date, status, loaded_count from raw.ingestion_batch order by started_at desc limit 5;"
+```
+
+### 단위 테스트
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install pytest requests pyyaml exchange_calendars==4.13.3
+.venv/bin/python -m pytest
+```
 
 ### 4. 종료
 

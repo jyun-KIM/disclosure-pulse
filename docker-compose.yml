@@ -25,8 +25,11 @@ x-airflow-common:
     AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
     # DAG에서 conn_id="warehouse_db"로 적재용 DB에 접속
     AIRFLOW_CONN_WAREHOUSE_DB: postgresql://${WAREHOUSE_DB_USER:?}:${WAREHOUSE_DB_PASSWORD:?}@warehouse-db:5432/${WAREHOUSE_DB_NAME:?}
+    # DAG에서 `from ingestion...` import 가능하게
+    PYTHONPATH: /opt/airflow
   volumes:
     - ./dags:/opt/airflow/dags
+    - ./ingestion:/opt/airflow/ingestion
     - ./logs:/opt/airflow/logs
   user: "${AIRFLOW_UID:-50000}:0"
   depends_on:
@@ -67,7 +70,7 @@ services:
       start_period: 5s
     restart: always
 
-  # 1회성: 메타데이터 DB 마이그레이션 + 관리자 계정 생성 후 종료
+  # 1회성: 메타데이터 DB 마이그레이션 + 관리자 계정 생성 + pool 등록 후 종료
   airflow-init:
     <<: *airflow-common
     entrypoint: /bin/bash
@@ -77,6 +80,8 @@ services:
         mkdir -p /opt/airflow/logs /opt/airflow/dags
         chown -R "${AIRFLOW_UID:-50000}:0" /opt/airflow/logs
         /entrypoint airflow version
+        # API 동시 호출 제한용 pool (코드로 관리)
+        /entrypoint airflow pools import /opt/airflow/ingestion/config/airflow_pools.json
     environment:
       <<: *airflow-common-env
       _AIRFLOW_DB_MIGRATE: 'true'

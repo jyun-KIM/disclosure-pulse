@@ -37,8 +37,9 @@ DB를 셋으로 나누지 않고 스키마로 나눈 이유: Postgres는 DB 간 
 | `raw.ingestion_batch` | (수집 코드가 기록) | 수집 1회 | `batch_id` (PK) |
 | `raw.dart_disclosure` | DART `list.json`의 `list[]` | 공시 1건 | `rcept_no` |
 | `raw.daily_price` | `getStockPriceInfo_V2`의 `items.item[]` | 종목 × 기준일 1건 | `srtn_cd`, `bas_dt` |
-| (1-2 단위) | 종목 목록 / KOSPI 200 구성종목 | | |
-| (1-3 단위) | 휴장일 | | |
+
+종목 목록은 따로 수집하지 않는다. 시세 응답에 종목명·ISIN·시장구분이 있고, DART 목록에 `stock_code`가 있으므로 staging에서 파생한다.
+수집 범위는 KOSPI 전체이며, 분석 대상(KOSPI 200 근사) 필터는 mart에서 건다.
 
 ### `raw.ingestion_batch`가 필요한 이유
 
@@ -69,20 +70,38 @@ join (
 
 1-1 단위 검증(임시 Postgres, 실제 API 응답 3건): 정상 배치 → 원천 정정 배치 → 중간 실패 배치 → 0건 배치 순으로 넣었을 때 정정 배치가 선택되고, 실패·0건 배치는 무시됨을 확인.
 
+## 수집 흐름 (`daily_batch` DAG)
+
+```
+ensure_raw_tables ─► plan_targets ─► collect_daily_price (대상 날짜별 동적 매핑, pool=data_go_kr)
+ (DDL 반복 실행)     (직전 거래일 +       ├ start_batch: running 기록 (커밋)
+                      휴장 평일 탐색)      ├ fetch: 전체 페이지 수신
+                                           ├ complete_batch: raw 행 + success (한 트랜잭션)
+                                           └ 실패 시 fail_batch: failed + 오류 메시지
+```
+
+| 달력 예상 | API 결과 | 처리 |
+|---|---|---|
+| 무관 | 데이터 있음 | 적재 (달력이 휴장이었으면 경고 로그 → 예외 목록에 추가 검토) |
+| 휴장 | 0건 | 성공·0건 기록 = 휴장 확인 |
+| 거래일 | 0건 | 실패 기록 후 재시도 (공개 지연 또는 달력 오류) |
+| 무관 | 받은 건수 ≠ API 전체 건수 | 실패 기록 후 재시도 |
+
+1-3 단위 검증(실제 스택): 11/20 2회 적재 → raw 1,870행·배치 2개, 선택 규칙 적용 시 935행·키 중복 없음 / 7/17 → 휴장 확인 / 11/24(미공개) → 실패 기록 + 재시도 대기 / `request_params`와 로그 파일에 인증키 없음.
+
 ## staging / mart 초안
 
 | 테이블 | 키 | 내용 |
 |---|---|---|
 | `staging.stg_dart__disclosure` | `rcept_no` | 보고서명 공백 정리, 정정 여부, 원공시 묶음 키 (1-4에서 규칙 결정) |
 | `staging.stg_krx__daily_price` | (`stock_code`, `trade_date`) | 숫자·날짜 형 변환 |
+| `staging.stg_krx__stock` | `stock_code` | 시세에서 파생한 종목 마스터 (종목명 변경 이력 포함) |
+| `mart.mart_universe_kospi200` | (`rebalance_date`, `stock_code`) | 6·12월 기준일 시가총액 상위 200 보통주 (KOSPI 200 근사) |
 | `mart.mart_disclosure_reaction` | `rcept_no` | 공시 유형, 분류 결과·확신도(5단계), 공시 후 1일·5일 수익률, 거래량 변화 |
 
 ## 뒤 단위로 넘긴 결정
 
 | 단위 | 결정 | 배경 |
 |---|---|---|
-| 1-2 | KOSPI 200 구성종목 출처 | 시세 API에는 지수 구성 정보가 없음 |
-| 1-3 | 시세 수집 시각, 휴장일 판단 | 시세는 D+1 영업일 13시 이후 제공. 0건은 휴장일과 미공개를 구분 못 함 |
-| 1-3 | `batch_id` 형식, 수동 실행 시 날짜 | Airflow 3 수동 실행은 `logical_date`가 `None` |
 | 1-4 | 정정공시 ↔ 원공시 연결 | DART 목록에 연결 필드 없음, 보고서명 `[기재정정]` 접두어로만 구분 |
 | 1-6 | 수익률 기준일 | DART 목록에는 접수 **날짜**만 있고 시각이 없음 → 장 마감 후 공시는 당일 종가에 반영 불가 |

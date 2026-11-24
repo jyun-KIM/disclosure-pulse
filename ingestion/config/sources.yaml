@@ -1,0 +1,16 @@
+# 외부 API 설정. 호출 한도·재시도 값은 코드에 하드코딩하지 않고 여기서 관리한다.
+# 인증키는 여기 두지 않는다 (.env → 환경변수).
+
+daily_price:
+  # 금융위원회_주식시세정보 (공공데이터포털). 경로에 /service/ 없음, _V2 주의.
+  url: https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2
+  service_key_env: DATA_GO_KR_SERVICE_KEY
+  market: KOSPI                 # mrktCls. 시장을 넓힐 때 여기만 바꾼다
+  page_size: 1000               # API 최대 10,000. KOSPI 하루치(약 950건)가 1페이지
+  max_requests_per_second: 10   # 가이드 한도 30 tps보다 낮게 잡는다
+  timeout_seconds: 30
+  http_retries: 3               # 네트워크 오류·5xx는 그 자리에서 재시도
+  airflow_pool: data_go_kr      # 동시 호출 제한 (슬롯 수는 airflow_pools.json)
+  # 거래일로 예상했는데 0건이면 "공개 지연 또는 달력 오류" → 태스크 재시도
+  empty_retries: 6
+  empty_retry_delay_minutes: 30

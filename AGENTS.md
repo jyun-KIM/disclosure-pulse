@@ -31,10 +31,18 @@
 - **로컬 우선**: Docker Compose로 Airflow + Postgres + (3단계부터) Kafka
 - **웨어하우스**: 로컬 Postgres로 시작 → 배치가 안정되면 BigQuery로 이전
   - 이전 기준: 일 배치가 며칠간 무인으로 안정 동작, 같은 날짜 재실행 시 결과 동일, dbt 테스트 계속 통과
-- **수집 범위**: KOSPI 200 종목부터 시작, 이후 확대
+- **수집 범위**: 수집은 KOSPI 전체(시세 `mrktCls=KOSPI`, DART `corp_cls=Y`), 분석 대상 필터는 mart에서. 호출 수가 거의 같고, 대상을 바꿔도 재수집·재백필이 필요 없음. 이후 시장 확대 시 수집 조건만 변경
+- **분석 유니버스**: KOSPI 200은 "반기(6·12월) 기준일 시가총액 상위 200 보통주"로 근사, 기준일별로 다시 뽑아 과거 시점 구성 재현(생존 편향 방지). 공식 구성종목은 KRX 정보데이터시스템 로그인 필요로 자동화 불가. README에 "근사"임을 명시
+- **종목 마스터**: 별도 수집 없이 시세 응답(종목명·ISIN·시장구분)에서 staging으로 파생. DART 목록에 `stock_code`가 있어 corp_code 매핑 파일도 불필요
 - **비밀값**: API 키는 `.env`로 관리, `.env`는 반드시 `.gitignore`에 포함 (공개 레포)
 - **시간대**: 모든 스케줄은 KST 기준 (Airflow 기본값 UTC에 주의)
 - **휴장일**: 일 배치 첫 태스크에서 휴장일이면 이후 태스크 건너뛰기
+  - 달력은 `exchange_calendars`(XKRX) + `ingestion/config/krx_calendar_overrides.yaml` 예외 목록. 2025~2026 실제 거래일 460일 대조 결과 XKRX는 2026-07-17(제헌절 재지정) 1일만 틀림, `holidays` 라이브러리는 5/1·12/31 등 거래소 고유 휴장을 모름
+  - 달력은 "예상", 최종 판단은 API 데이터 유무: 데이터 있으면 적재(달력보다 우선) / 달력 휴장 + 0건 → 휴장 확인 / 달력 거래일 + 0건 → 재시도 후 실패. 달력이 틀려도 결과는 "조용한 유실"이 아니라 "알림"
+- **일 배치 DAG**: `daily_batch` 하나에 소스별 태스크(시세·공시·dbt). 평일 14:00 KST 실행, 대상은 **실행일의 직전 거래일**(시세가 D+1 영업일 13시 이후 공개되므로). 사이에 달력상 휴장 평일이 있으면 탐색 대상으로 함께 호출
+- **대상 날짜 계산**: `data_interval_start`를 쓰지 않음(월요일 공휴일이면 금요일 데이터를 공개 전에 받으러 감). `dag_run.run_after`(KST) 기준 직접 계산, 수동 실행은 `target_date` 파라미터
+- **수집 코드 구조**: API 호출·적재는 `ingestion/` 패키지(Airflow 비의존, pytest로 테스트), DAG는 순서·재시도·pool만 정의. 컨테이너에 `ingestion/`을 마운트하고 `PYTHONPATH=/opt/airflow`
+- **배치 ID**: `{source}__{target_date}__{run_id}__try{n}`. 재시도마다 새 배치 행이 남아 시도 이력이 보존됨
 - **API 한도**: 호출 한도 값은 코드에 하드코딩하지 말고 설정으로 분리, Airflow pool로 동시 호출 제한
 - **Airflow 버전**: 3.4.0. 버전은 `Dockerfile`의 `ARG` 한 곳에서 관리하고 `apache-airflow==버전`을 함께 고정 설치
 - **Executor**: LocalExecutor (Celery·Redis 없이 단일 머신 병렬 실행, 필요해지면 Celery로 전환)
@@ -49,7 +57,7 @@
 - **raw 재수집**: 지우지 않고 쌓음(append-only). staging은 대상 날짜별 "가장 최근에 성공했고 0건이 아닌 배치"만 사용
 - **수집 배치 기록**: `raw.ingestion_batch`에 배치별 상태·API 전체 건수·적재 건수 기록 (부분 실패·0건 배치를 최신으로 잘못 고르지 않게)
 - **raw DDL**: `ingestion/ddl/*.sql`, DAG 첫 태스크에서 `create ... if not exists`로 실행. raw엔 유니크·FK 제약 없음
-- **주의(1단계에서 확정)**: Airflow 3에서 수동 트리거 run은 `logical_date`가 `None` → 날짜 기준 처리는 `data_interval` 또는 명시적 날짜 파라미터로 설계
+- **수동 실행 날짜**: Airflow 3에서 수동 트리거 run은 `logical_date`가 `None` → `target_date` 파라미터로 해결 (위 "대상 날짜 계산")
 
 ## 중복·정확성 원칙
 - raw에는 받은 그대로 저장, **중복 제거는 staging에서** (원인 추적을 위해 원본 보존)
