@@ -14,3 +14,18 @@ daily_price:
   # 거래일로 예상했는데 0건이면 "공개 지연 또는 달력 오류" → 태스크 재시도
   empty_retries: 6
   empty_retry_delay_minutes: 30
+
+dart_disclosure:
+  # DART OpenAPI 공시검색. 하루치(bgn_de = end_de)를 페이지 단위로 받는다.
+  url: https://opendart.fss.or.kr/api/list.json
+  api_key_env: DART_API_KEY
+  corp_cls: Y                   # 유가증권시장(KOSPI). 시장을 넓힐 때 여기만 바꾼다
+  last_reprt_at: N              # 정정 전 원공시 포함 모든 버전 (Y는 나중에 결과가 바뀜)
+  page_size: 100                # API 최대 100. KOSPI 하루 평균 약 190건 → 2~3페이지
+  max_requests_per_second: 5    # 공식 초당 한도는 없음. 일 한도 10,000회
+  timeout_seconds: 30
+  http_retries: 3
+  airflow_pool: dart
+  # 거래일로 예상했는데 0건이면 이상 상황 → 태스크 재시도 (공시는 당일 공개라 지연 가능성 낮음)
+  empty_retries: 3
+  empty_retry_delay_minutes: 10

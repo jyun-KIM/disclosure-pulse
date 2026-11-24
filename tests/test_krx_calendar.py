@@ -51,3 +51,14 @@ def test_year_end():
 def test_manual_override_ignores_run_date():
     assert plan_targets(D(2026, 11, 22), override=D(2026, 11, 20)) == [Target(D(2026, 11, 20), True)]
     assert plan_targets(D(2026, 11, 24), override=D(2026, 7, 17)) == [Target(D(2026, 7, 17), False)]
+
+
+def test_include_weekends_for_disclosures():
+    # 공시: 월요일 실행 → 금·토·일 모두 수집 (주말은 휴장 예상 → 0건이어도 정상)
+    assert plan_targets(D(2026, 11, 23), include_weekends=True) == [
+        Target(D(2026, 11, 20), True),
+        Target(D(2026, 11, 21), False),
+        Target(D(2026, 11, 22), False),
+    ]
+    # 평일 사이에는 차이 없음
+    assert plan_targets(D(2026, 11, 24), include_weekends=True) == [Target(D(2026, 11, 23), True)]

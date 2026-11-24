@@ -15,6 +15,7 @@ from ingestion.config import DDL_DIR
 # source 이름 → raw 테이블. SQL 문자열에 들어가므로 화이트리스트로만 고른다.
 RAW_TABLES = {
     "daily_price": "raw.daily_price",
+    "dart_disclosure": "raw.dart_disclosure",
 }
 
 

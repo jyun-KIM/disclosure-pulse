@@ -61,14 +61,15 @@ def previous_trading_day(day: dt.date) -> dt.date:
     return d
 
 
-def plan_targets(run_date: dt.date, override: dt.date | None = None) -> list[Target]:
+def plan_targets(run_date: dt.date, override: dt.date | None = None, include_weekends: bool = False) -> list[Target]:
     """실행 날짜(KST)에 수집할 대상 날짜 목록.
 
     - override(수동 실행 파라미터)가 있으면 그 날짜 하나.
     - 실행일이 휴장이면 빈 목록 (시세는 영업일에만 공개되므로 수집할 게 없다).
     - 아니면 직전 거래일 + 그 사이에 달력이 휴장으로 본 평일(탐색용).
       예) 월요일 실행 → 금요일. 화요일 실행인데 월요일이 공휴일 → 금요일 + 월요일(탐색).
-    주말은 탐색하지 않는다 (KRX는 주말에 거래하지 않는다는 가정).
+    include_weekends=False(시세): 주말은 탐색하지 않는다 (KRX는 주말에 거래하지 않는다는 가정).
+    include_weekends=True(공시): 사이의 모든 날을 넣는다. 거래소가 쉬어도 DART는 접수하는 날이 있을 수 있다.
     """
     if override is not None:
         return [Target(override, is_trading_day(override))]
@@ -78,7 +79,7 @@ def plan_targets(run_date: dt.date, override: dt.date | None = None) -> list[Tar
     targets = [Target(prev, True)]
     d = prev + dt.timedelta(days=1)
     while d < run_date:
-        if d.weekday() < 5:
+        if include_weekends or d.weekday() < 5:
             targets.append(Target(d, False))
         d += dt.timedelta(days=1)
     return targets

@@ -5,25 +5,15 @@
 from __future__ import annotations
 
 import datetime as dt
-import time
-from dataclasses import dataclass, field
 from typing import Any
 
 import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
+
+from ingestion.sources.base import FetchResult, RateLimiter, build_session, masker
 
 
 class DataGoKrError(RuntimeError):
     """API 오류. 메시지에는 인증키가 들어가지 않는다."""
-
-
-@dataclass
-class FetchResult:
-    total_count: int
-    # (원본 레코드, 그 레코드를 받은 요청 조건) 목록
-    records: list[tuple[dict[str, Any], dict[str, Any]]] = field(default_factory=list)
-    pages: int = 0
 
 
 def parse_response(body: Any) -> tuple[int, list[dict[str, Any]]]:
@@ -56,19 +46,6 @@ def parse_response(body: Any) -> tuple[int, list[dict[str, Any]]]:
     return total, list(item)
 
 
-def _session(http_retries: int) -> requests.Session:
-    s = requests.Session()
-    retry = Retry(
-        total=http_retries,
-        backoff_factor=1,
-        status_forcelist=(429, 500, 502, 503, 504),
-        allowed_methods=("GET",),
-        raise_on_status=False,
-    )
-    s.mount("https://", HTTPAdapter(max_retries=retry))
-    return s
-
-
 def fetch_daily_prices(
     target_date: dt.date,
     cfg: dict[str, Any],
@@ -78,15 +55,12 @@ def fetch_daily_prices(
     """대상 날짜의 시세를 모든 페이지에 걸쳐 받는다."""
     if not service_key:
         raise DataGoKrError(f"환경변수 {cfg.get('service_key_env')}가 비어 있습니다")
-    session = session or _session(int(cfg["http_retries"]))
-    min_interval = 1.0 / float(cfg["max_requests_per_second"])
-
-    def mask(text: str) -> str:
-        return text.replace(service_key, "***")
+    session = session or build_session(int(cfg["http_retries"]))
+    limiter = RateLimiter(cfg["max_requests_per_second"])
+    mask = masker(service_key)
 
     result = FetchResult(total_count=0)
     page = 1
-    last_call = 0.0
     while True:
         params = {
             "basDt": target_date.strftime("%Y%m%d"),
@@ -95,10 +69,7 @@ def fetch_daily_prices(
             "pageNo": page,
             "resultType": "json",
         }
-        wait = min_interval - (time.monotonic() - last_call)
-        if wait > 0:
-            time.sleep(wait)
-        last_call = time.monotonic()
+        limiter.wait()
         try:
             resp = session.get(
                 cfg["url"], params={"serviceKey": service_key, **params}, timeout=float(cfg["timeout_seconds"])

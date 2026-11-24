@@ -3,5 +3,10 @@
     "slots": 1,
     "description": "공공데이터포털 동시 호출 제한 (초당 한도는 sources.yaml)",
     "include_deferred": false
+  },
+  "dart": {
+    "slots": 1,
+    "description": "DART OpenAPI 동시 호출 제한 (초당 한도는 sources.yaml)",
+    "include_deferred": false
   }
 }
