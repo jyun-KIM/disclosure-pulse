@@ -23,7 +23,7 @@
 | 소스 | 용도 | 비고 |
 |---|---|---|
 | DART OpenAPI | 공시 목록·본문 | 무료, 일 10,000건 호출 제한. 정정공시 처리 필요 |
-| 공공데이터포털 `금융위원회_주식시세정보` | 일별 시세 | 원천 API 직접 연동 |
+| 공공데이터포털 `금융위원회_주식시세정보` | 일별 시세 | 원천 API 직접 연동. `https://apis.data.go.kr/1160100/GetStockSecuritiesInfoService_V2/getStockPriceInfo_V2` (경로에 `/service/` 없음). **D일 데이터는 D+1 영업일 13시 이후 제공**, 30 tps, 1회 최대 10,000건, 모든 값이 문자열. 제3자 재배포 금지(KRX 라이선스) → 원천 데이터는 레포에 커밋하지 않음 |
 | 업비트 웹소켓 | 실시간 체결 (1순위) | 24시간 데이터, 개발·부하 테스트용 |
 | 한국투자증권 OpenAPI 웹소켓 | 실시간 체결 (2순위) | 계좌 필요, 장중(09:00~15:30)만. 실시간 체결가 tr_id `H0STCNT0` |
 
@@ -44,6 +44,11 @@
 - **Fernet 키·JWT 시크릿**: `.env` 필수값, 기본값 없음 (공개 레포에 고정 시크릿이 남지 않게)
 - **DAG 시간대**: `start_date`는 `pendulum.datetime(..., tz="Asia/Seoul")`로 명시. `pendulum.datetime` 기본 tz는 UTC라 `default_timezone` 설정이 무시됨 (0단계 검증에서 확인: cron `0 18`이 KST 03시에 실행)
 - **컨테이너 OS 시간대**: UTC 유지 (`TZ` 미설정). `datetime.now()` 의존 버그가 가려지지 않게
+- **적재 DB 구조**: DB 1개 안에 스키마 `raw` / `staging` / `mart`. 상세는 `docs/data-model.md`
+- **raw 저장 형태**: 레코드 1건 = 1행, 원본은 `payload jsonb` 통째로 + 공통 칼럼(`batch_id`, `target_date`, `request_params`, `ingested_at`). 키는 payload에서 꺼낸 생성 칼럼
+- **raw 재수집**: 지우지 않고 쌓음(append-only). staging은 대상 날짜별 "가장 최근에 성공했고 0건이 아닌 배치"만 사용
+- **수집 배치 기록**: `raw.ingestion_batch`에 배치별 상태·API 전체 건수·적재 건수 기록 (부분 실패·0건 배치를 최신으로 잘못 고르지 않게)
+- **raw DDL**: `ingestion/ddl/*.sql`, DAG 첫 태스크에서 `create ... if not exists`로 실행. raw엔 유니크·FK 제약 없음
 - **주의(1단계에서 확정)**: Airflow 3에서 수동 트리거 run은 `logical_date`가 `None` → 날짜 기준 처리는 `data_interval` 또는 명시적 날짜 파라미터로 설계
 
 ## 중복·정확성 원칙
