@@ -22,7 +22,7 @@ DART 공시와 국내 주식 시세를 수집해 위 질문에 답할 수 있는
 | 구분 | 구성 | 상태 |
 |---|---|---|
 | 배치 | Airflow `daily_batch`가 평일 14:00 KST에 직전 거래일 시세와 그 사이(주말 포함) DART 공시 수집 (시세는 D+1 영업일 13시 이후 공개) | 일별 시세 ✅ / DART 공시 ✅ |
-| 변환 | dbt (staging / mart) | 예정 |
+| 변환 | 수집 뒤 같은 DAG에서 `dbt build` (staging 뷰 + 테스트, mart 테이블) | staging ✅ / mart 예정 |
 | 스트리밍 | 업비트 웹소켓 → Kafka → 컨슈머 | 예정 |
 | 웨어하우스 | 로컬 Postgres → BigQuery 이전 | 로컬 Postgres |
 
@@ -33,7 +33,7 @@ dags/            Airflow DAG (오케스트레이션만 담당)
 ingestion/       외부 API 수집 코드 (Airflow 비의존)
   config/        API 한도·재시도, 휴장일 예외, Airflow pool 설정
   ddl/           raw 테이블 정의 (DAG가 매 실행 시 반복 적용)
-dbt/             staging / mart 변환 모델과 테스트
+dbt/             staging / mart 변환 모델과 테스트 (Airflow 이미지 안 전용 가상환경에서 실행)
 streaming/       Kafka 프로듀서·컨슈머
 tools/           재생(replay)·부하 테스트 등 보조 도구
 tests/           ingestion 단위 테스트
@@ -94,6 +94,14 @@ DAG는 처음에 일시정지(paused) 상태로 만들어지므로, UI에서 켜
 
 ```bash
 docker compose exec warehouse-db psql -U warehouse -d warehouse -c "select target_date, status, loaded_count from raw.ingestion_batch order by started_at desc limit 5;"
+```
+
+### dbt 직접 실행
+
+DAG가 수집 뒤 자동으로 `dbt build`를 실행합니다. 따로 돌릴 때는 컨테이너 안에서:
+
+```bash
+docker compose exec airflow-scheduler bash -c "cd dbt && /opt/dbt-venv/bin/dbt build --profiles-dir . --target-path /tmp/dbt/target --log-path /tmp/dbt/logs"
 ```
 
 ### 단위 테스트

@@ -1,0 +1,64 @@
+version: 2
+
+models:
+  - name: stg_krx__daily_price
+    description: 일별 시세 (KOSPI). 날짜별로 가장 최근 정상 배치만 사용
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [stock_code, trade_date]
+    columns:
+      - name: trade_date
+        data_tests: [not_null]
+      - name: stock_code
+        data_tests: [not_null]
+      - name: stock_name
+        data_tests: [not_null]
+      - name: close_price
+        data_tests: [not_null]
+      - name: has_trades
+        description: 거래량 > 0. false면 시가·고가·저가는 null, 종가는 직전 종가
+
+  - name: stg_dart__disclosure
+    description: DART 공시 목록 (KOSPI, 모든 버전). 정정공시는 원공시와 짝짓지 않고 종류만 분류
+    columns:
+      - name: rcept_no
+        data_tests: [unique, not_null]
+      - name: rcept_date
+        data_tests: [not_null]
+      - name: stock_code
+        data_tests:
+          - not_null:
+              config:
+                severity: warn  # corp_cls=Y는 상장사라 있어야 정상. 비면 원인 확인
+      - name: disclosure_kind
+        description: original(원공시·발행조건확정) / amendment(정정) / attachment(첨부) / unknown(처음 보는 접두어)
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [original, amendment, attachment]
+              config:
+                severity: warn  # unknown이 나오면 seeds/dart_report_prefix.csv에 추가 검토
+
+  - name: stg_krx__stock
+    description: 시세에서 파생한 종목 마스터. 종목명·ISIN·시장이 같았던 연속 구간별 1행
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [stock_code, first_trade_date]
+    columns:
+      - name: stock_code
+        data_tests: [not_null]
+
+seeds:
+  - name: dart_report_prefix
+    description: DART 보고서명 접두어 → 공시 종류. 처음 보는 접두어는 여기 추가
+    columns:
+      - name: report_prefix
+        data_tests: [unique, not_null]
+      - name: disclosure_kind
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [original, amendment, attachment]

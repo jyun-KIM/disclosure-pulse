@@ -1,0 +1,7 @@
+report_prefix,disclosure_kind,description
+발행조건확정,original,정정이 아니라 최종 발행가 등 새 정보
+기재정정,amendment,내용 수정 (오타부터 금액 변경까지)
+정정명령부과,amendment,금융당국의 정정 명령
+정정제출요구,amendment,금융당국의 정정 제출 요구
+첨부정정,attachment,첨부 파일 수정
+첨부추가,attachment,첨부 파일 추가

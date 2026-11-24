@@ -63,6 +63,16 @@
 - **DART 대상 날짜**: 직전 거래일부터 실행일 전날까지 주말 포함 모든 날(거래소 휴장일에도 DART는 접수 가능). 거래일 0건 → 재시도, 비거래일 0건 → 정상
 - **DART 호출 제한**: pool `dart`(1슬롯), 초당 5회, 1페이지 100건. 평일 하루 약 3회, 1년 백필 약 750회(일 한도 10,000회)
 - **수집 판정 공통화**: 배치 기록·0건·건수 불일치 판정은 `ingestion/collect.py` 한 곳, 소스는 fetch 함수만 다름. DART는 페이지 경계 중복(정렬 흔들림)도 접수번호 개수로 검사해 실패 처리
+- **dbt 실행**: Airflow 이미지 안의 dbt 전용 가상환경(`/opt/dbt-venv`, `requirements-dbt.txt`)에서 `dbt build`를 태스크 1개로 실행. Airflow와 의존성을 섞지 않아 서로의 업그레이드를 막지 않음. 모델별 태스크가 필요해지면 같은 venv로 Cosmos 전환
+- **dbt 실행 시점**: 시세·공시 수집 뒤 `trigger_rule=all_done`. 한쪽 수집이 끝내 실패해도 성공한 쪽은 반영하고, DAG 실행은 실패로 남음
+- **dbt 버전**: `dbt-core==1.12.7`, `dbt-postgres==1.11.0` 고정. 외부 dbt 패키지는 쓰지 않음(조합 유니크 테스트는 `tests/generic`에 직접 구현, 실행 중 네트워크 의존 없음). 사용 통계 전송 끔
+- **staging 형태**: 뷰(view). 저장 공간 없이 raw 변경 즉시 반영, 현재 규모(시세 연 약 23만 행)에선 성능 문제 없음. mart는 테이블. 증분은 BigQuery 이전 등 필요할 때
+- **스키마 이름**: `generate_schema_name` 매크로로 dbt 기본 접두어(`staging_mart` 등)를 없애고 `staging`/`mart`를 그대로 사용
+- **dbt 접속 정보**: `dbt/profiles.yml`을 레포에 두고 값은 환경변수로. 컨테이너는 `DBT_WAREHOUSE_HOST/PORT`(warehouse-db:5432), 호스트 실행은 기본값 localhost:5433
+- **staging 배치 선택**: "날짜별 가장 최근 성공·0건 아닌 배치" 규칙을 매크로 `selected_raw` 하나로 두고 모든 staging 모델이 사용
+- **정정 접두어 표**: 접두어 → 공시 종류 매핑을 SQL `case`가 아니라 seed(`dbt/seeds/dart_report_prefix.csv`)로 관리. 처음 보는 접두어는 `unknown` + dbt 테스트 경고
+- **거래 없는 날 시세**: API가 시가·고가·저가를 0으로 줌 → staging에서 null로 바꾸고 `has_trades` 칼럼 추가 (0이 가격으로 쓰여 수익률이 깨지지 않게)
+- **종목 마스터 이력**: 시세에서 (종목명·ISIN·시장)이 같았던 연속 구간별 1행(gaps and islands). 종목코드에 문자가 들어갈 수 있어(예: `00088K`) 텍스트로 유지
 
 ## 중복·정확성 원칙
 - raw에는 받은 그대로 저장, **중복 제거는 staging에서** (원인 추적을 위해 원본 보존)

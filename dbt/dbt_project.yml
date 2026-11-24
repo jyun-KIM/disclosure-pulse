@@ -1,0 +1,25 @@
+name: disclosure_pulse
+version: "1.0.0"
+config-version: 2
+profile: disclosure_pulse
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+
+flags:
+  send_anonymous_usage_stats: false  # dbt 사용 통계 전송 끔
+
+models:
+  disclosure_pulse:
+    staging:
+      +schema: staging
+      +materialized: view   # raw를 매번 다시 읽음. 저장 공간 없음, raw 변경 즉시 반영
+    mart:
+      +schema: mart
+      +materialized: table
+
+seeds:
+  disclosure_pulse:
+    +schema: staging

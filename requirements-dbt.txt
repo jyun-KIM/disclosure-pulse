@@ -1,0 +1,3 @@
+# dbt 전용 가상환경(/opt/dbt-venv)에 설치. Airflow 의존성과 섞지 않는다.
+dbt-core==1.12.7
+dbt-postgres==1.11.0

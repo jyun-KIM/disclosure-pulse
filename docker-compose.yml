@@ -27,9 +27,13 @@ x-airflow-common:
     AIRFLOW_CONN_WAREHOUSE_DB: postgresql://${WAREHOUSE_DB_USER:?}:${WAREHOUSE_DB_PASSWORD:?}@warehouse-db:5432/${WAREHOUSE_DB_NAME:?}
     # DAG에서 `from ingestion...` import 가능하게
     PYTHONPATH: /opt/airflow
+    # dbt 접속 대상: 컨테이너 안에서는 서비스 이름·내부 포트 (.env의 WAREHOUSE_DB_PORT는 호스트용 5433)
+    DBT_WAREHOUSE_HOST: warehouse-db
+    DBT_WAREHOUSE_PORT: '5432'
   volumes:
     - ./dags:/opt/airflow/dags
     - ./ingestion:/opt/airflow/ingestion
+    - ./dbt:/opt/airflow/dbt
     - ./logs:/opt/airflow/logs
   user: "${AIRFLOW_UID:-50000}:0"
   depends_on:

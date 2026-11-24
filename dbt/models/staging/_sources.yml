@@ -1,0 +1,13 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: raw
+    description: Airflow 수집 태스크가 적재하는 API 원본 (append-only, ingestion/ddl 참고)
+    tables:
+      - name: ingestion_batch
+        description: 수집 1회(소스 × 대상 날짜) = 1행. 상태·API 전체 건수·적재 건수
+      - name: daily_price
+        description: 금융위원회_주식시세정보 getStockPriceInfo_V2 items.item[] 1건 = 1행
+      - name: dart_disclosure
+        description: DART list.json list[] 1건 = 1행 (last_reprt_at=N, 모든 버전)

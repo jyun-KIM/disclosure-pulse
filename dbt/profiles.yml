@@ -1,0 +1,15 @@
+# 비밀값은 여기 두지 않고 환경변수(.env)에서 읽는다.
+# - Airflow 컨테이너: docker-compose가 DBT_WAREHOUSE_HOST=warehouse-db, DBT_WAREHOUSE_PORT=5432를 넣어 준다
+# - 호스트에서 직접 실행: 기본값 localhost:WAREHOUSE_DB_PORT(5433)
+disclosure_pulse:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('DBT_WAREHOUSE_HOST', 'localhost') }}"
+      port: "{{ env_var('DBT_WAREHOUSE_PORT', env_var('WAREHOUSE_DB_PORT', '5433')) | as_number }}"
+      user: "{{ env_var('WAREHOUSE_DB_USER') }}"
+      password: "{{ env_var('WAREHOUSE_DB_PASSWORD') }}"
+      dbname: "{{ env_var('WAREHOUSE_DB_NAME') }}"
+      schema: staging
+      threads: 4

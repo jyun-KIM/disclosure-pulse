@@ -50,7 +50,7 @@ DB를 셋으로 나누지 않고 스키마로 나눈 이유: Postgres는 DB 간 
 
 그래서 배치마다 상태(`running`/`success`/`failed`), API가 알려준 전체 건수, 실제 적재 건수를 기록한다.
 
-## staging 선택 규칙 (1-5 단위에서 dbt로 구현)
+## staging 배치 선택 규칙 (dbt 매크로 `selected_raw`)
 
 소스·대상 날짜별로 **가장 최근에 성공했고 0건이 아닌 배치**의 행만 사용한다. (아래는 시세 예시, 공시는 `source = 'dart_disclosure'`)
 
@@ -67,6 +67,8 @@ join (
   ) b where rn = 1
 ) latest using (target_date, batch_id)
 ```
+
+모든 staging 모델은 `dbt/macros/selected_raw.sql` 하나로 이 규칙을 적용한다.
 
 1-1 단위 검증(임시 Postgres, 실제 API 응답 3건): 정상 배치 → 원천 정정 배치 → 중간 실패 배치 → 0건 배치 순으로 넣었을 때 정정 배치가 선택되고, 실패·0건 배치는 무시됨을 확인.
 
@@ -124,13 +126,23 @@ DART 목록에는 정정공시가 어떤 원공시를 고친 것인지 알려주
 - 비고(`rm`)에 `정`이 붙은 공시(9~10월 523건, 위 구버전 수와 일치)는 "이후 정정됨" 표시다. 하지만 **받은 시점 기준**이라 그 뒤 정정되면 바뀌므로, 날짜별로 한 번 받는 raw에선 참고용으로만 쓴다.
 - 목록 API에는 공시 본문이 없다. 정정 내용(예: 계약금액 변경)은 본문에 있으며, 필요해지면 raw의 접수번호로 원문을 받는다.
 
-## staging / mart 초안
+## staging (1-5, dbt 뷰)
+
+| 모델 | 키 | 내용 |
+|---|---|---|
+| `staging.stg_krx__daily_price` | (`stock_code`, `trade_date`) | 숫자·날짜 형 변환. 거래 없던 날(`volume = 0`) API가 0으로 주는 시가·고가·저가는 null, `has_trades` 칼럼 |
+| `staging.stg_dart__disclosure` | `rcept_no` | 보고서명 공백 정리, 접두어 분리(`report_prefix`, `report_base_nm`), `disclosure_kind`(위 정정공시 표), 접수일 날짜 변환 |
+| `staging.stg_krx__stock` | (`stock_code`, `first_trade_date`) | 시세에서 파생한 종목 마스터. (종목명·ISIN·시장)이 같았던 연속 구간별 1행, `is_latest` |
+| `staging.dart_report_prefix` (seed) | `report_prefix` | 접두어 → 공시 종류 표 (`dbt/seeds/dart_report_prefix.csv`) |
+
+dbt 테스트: 키 유니크(조합 유니크는 `dbt/tests/generic/unique_combination.sql`), 키·종가·종류 not null, `disclosure_kind` 허용값(`unknown`이면 경고), 상장사 공시의 `stock_code` not null(경고).
+
+1-5 단위 검증(실제 스택): raw에 날짜마다 배치 2개(11/20, 11/23 각 1,870행) → staging 각 935행, 조합 유니크 통과 / 공시 160건 = original 142·amendment 17·attachment 1 / 거래 없던 50행은 시가 null / dbt build 20개(seed 1·뷰 3·테스트 16) 모두 통과 / DAG로 11/23 재수집(시세 배치 3개째) → staging은 그대로 935행·160건, 새 배치를 사용.
+
+## mart 초안 (1-6)
 
 | 테이블 | 키 | 내용 |
 |---|---|---|
-| `staging.stg_dart__disclosure` | `rcept_no` | 보고서명 공백 정리, 접두어 분리(`report_prefix`, `report_base_nm`), `disclosure_kind`(위 표), 접수일 날짜 변환 |
-| `staging.stg_krx__daily_price` | (`stock_code`, `trade_date`) | 숫자·날짜 형 변환 |
-| `staging.stg_krx__stock` | `stock_code` | 시세에서 파생한 종목 마스터 (종목명 변경 이력 포함) |
 | `mart.mart_universe_kospi200` | (`rebalance_date`, `stock_code`) | 6·12월 기준일 시가총액 상위 200 보통주 (KOSPI 200 근사) |
 | `mart.mart_disclosure_reaction` | `rcept_no` | 공시 유형, 분류 결과·확신도(5단계), 공시 후 1일·5일 수익률, 거래량 변화 |
 

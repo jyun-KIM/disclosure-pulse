@@ -6,7 +6,8 @@
 - 수동 실행 시 target_date 파라미터로 날짜를 지정할 수 있다 (Airflow 3 수동 실행은 logical_date가 None).
 - 달력은 예상일 뿐이고, 최종 판단은 API 응답의 데이터 유무로 한다 (ingestion/collect.py).
 
-1-5에서 dbt 실행 태스크가 추가된다.
+- 수집이 끝나면 dbt build로 staging(뷰)·테스트를 갱신한다. 한쪽 수집이 끝내 실패해도 실행해서
+  성공한 쪽은 반영한다 (trigger_rule=all_done). 이때도 DAG 실행은 실패로 남는다.
 """
 from __future__ import annotations
 
@@ -26,6 +27,8 @@ KST = pendulum.timezone("Asia/Seoul")
 WAREHOUSE_CONN_ID = "warehouse_db"
 PRICE_CFG = source_config("daily_price")
 DART_CFG = source_config("dart_disclosure")
+DBT_PROJECT_DIR = "/opt/airflow/dbt"
+DBT_BIN = "/opt/dbt-venv/bin/dbt"  # Airflow와 분리된 dbt 전용 가상환경 (Dockerfile)
 
 
 def _warehouse_conn():
@@ -131,10 +134,21 @@ def daily_batch():
         key = os.environ.get(DART_CFG["api_key_env"], "")
         return _collect("dart_disclosure", target, lambda d: fetch_disclosures(d, DART_CFG, key), run_id, ti.try_number)
 
+    @task.bash(trigger_rule="all_done", cwd=DBT_PROJECT_DIR)
+    def dbt_build() -> str:
+        # target/logs는 컨테이너 임시 경로에 둔다 (마운트된 레포 폴더를 더럽히지 않게)
+        return (
+            f"{DBT_BIN} --no-use-colors build --profiles-dir . "
+            "--target-path /tmp/dbt/target --log-path /tmp/dbt/logs"
+        )
+
     price_targets, dart_targets = plan_price_targets(), plan_dart_targets()
     ensure_raw_tables() >> [price_targets, dart_targets]
-    collect_daily_price.expand(target=price_targets)
-    collect_dart_disclosure.expand(target=dart_targets)
+    collected = [
+        collect_daily_price.expand(target=price_targets),
+        collect_dart_disclosure.expand(target=dart_targets),
+    ]
+    collected >> dbt_build()
 
 
 daily_batch()
