@@ -3,5 +3,6 @@ report_prefix,disclosure_kind,description
 기재정정,amendment,내용 수정 (오타부터 금액 변경까지)
 정정명령부과,amendment,금융당국의 정정 명령
 정정제출요구,amendment,금융당국의 정정 제출 요구
-첨부정정,attachment,첨부 파일 수정
-첨부추가,attachment,첨부 파일 추가
+첨부정정,attachment,"첨부 파일 수정. 새 접수번호의 후속 공시 (483건 중 466건은 90일 내 같은 회사·같은 이름 원공시 있음)"
+첨부추가,original,"원공시 자체. DART가 나중에 첨부를 추가하면 같은 접수번호의 보고서명 앞에 붙임 (220건 중 207건은 앞선 같은 이름 공시 없음)"
+연장결정,amendment,기존 결정(자기주식 취득 신탁계약 등)의 기간 연장. 새 사건이 아닌 후속 변경

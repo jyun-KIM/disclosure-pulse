@@ -22,10 +22,15 @@ models:
       +schema: staging
       +materialized: view   # raw를 매번 다시 읽음. 저장 공간 없음, raw 변경 즉시 반영
     intermediate:
-      +materialized: ephemeral  # DB 객체를 만들지 않고 mart 쿼리에 CTE로 들어감
+      # 인덱스가 있는 테이블로 만든다 (ephemeral CTE는 인덱스가 없어 2년치에서 mart가 10분 넘게 걸렸음).
+      # 별도 스키마를 늘리지 않고 mart 스키마에 int_ 접두어로 둔다.
+      +schema: mart
+      +materialized: table
+      +post-hook: "analyze {{ this }}"  # 만든 직후 통계 수집 → 다음 모델의 실행 계획이 실제 행 수를 보게
     mart:
       +schema: mart
       +materialized: table
+      +post-hook: "analyze {{ this }}"
 
 seeds:
   disclosure_pulse:

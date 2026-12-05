@@ -21,7 +21,7 @@ DART 공시와 국내 주식 시세를 수집해 위 질문에 답할 수 있는
 
 | 구분 | 구성 | 상태 |
 |---|---|---|
-| 배치 | Airflow `daily_batch`가 평일 14:00 KST에 직전 거래일 시세와 그 사이(주말 포함) DART 공시 수집 (시세는 D+1 영업일 13시 이후 공개) | 일별 시세 ✅ / DART 공시 ✅ |
+| 배치 | Airflow `daily_batch`가 평일 14:00 KST에 직전 거래일 시세와 그 사이(주말 포함) DART 공시 수집 (시세는 D+1 영업일 13시 이후 공개) | 일별 시세 ✅ / DART 공시 ✅ / 2024-11 ~ 백필 ✅ |
 | 변환 | 수집 뒤 같은 DAG에서 `dbt build` (staging 뷰 + 테스트, mart 테이블) | staging ✅ / mart ✅ |
 | 스트리밍 | 업비트 웹소켓 → Kafka → 컨슈머 | 예정 |
 | 웨어하우스 | 로컬 Postgres → BigQuery 이전 | 로컬 Postgres |
@@ -102,6 +102,16 @@ DAG는 처음에 일시정지(paused) 상태로 만들어지므로, UI에서 켜
 ```bash
 docker compose exec warehouse-db psql -U warehouse -d warehouse -c "select target_date, status, loaded_count from raw.ingestion_batch order by started_at desc limit 5;"
 ```
+
+### 과거 기간 백필
+
+매일 도는 `daily_batch`를 과거 날짜에 그대로 실행합니다. 날짜는 **실행일** 기준이며, 각 실행은 그 직전 거래일을 수집합니다. 백필 실행에서는 dbt를 건너뛰므로 끝난 뒤 한 번 `dbt build`를 실행합니다.
+
+```bash
+docker compose exec airflow-scheduler airflow backfill create --dag-id daily_batch --from-date 2024-12-02 --to-date 2026-11-23 --max-active-runs 3
+```
+
+이미 성공한 날짜는 건너뜁니다. 다시 받으려면 `--reprocess-behavior completed`를 붙입니다. raw에는 새 배치로 쌓이고 staging·mart는 가장 최근 정상 배치를 쓰므로 결과는 같습니다.
 
 ### dbt 직접 실행
 

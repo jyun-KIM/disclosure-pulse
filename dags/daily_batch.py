@@ -29,6 +29,7 @@ PRICE_CFG = source_config("daily_price")
 DART_CFG = source_config("dart_disclosure")
 DBT_PROJECT_DIR = "/opt/airflow/dbt"
 DBT_BIN = "/opt/dbt-venv/bin/dbt"  # Airflow와 분리된 dbt 전용 가상환경 (Dockerfile)
+DBT_BUILD_CMD = f"{DBT_BIN} --no-use-colors build --profiles-dir . --target-path /tmp/dbt/target --log-path /tmp/dbt/logs"
 
 
 def _warehouse_conn():
@@ -135,12 +136,14 @@ def daily_batch():
         return _collect("dart_disclosure", target, lambda d: fetch_disclosures(d, DART_CFG, key), run_id, ti.try_number)
 
     @task.bash(trigger_rule="all_done", cwd=DBT_PROJECT_DIR)
-    def dbt_build() -> str:
+    def dbt_build(dag_run=None) -> str:
+        # 백필 실행에서는 건너뛴다: 수백 개 날짜마다 mart 전체를 다시 만들 필요가 없고,
+        # 백필이 끝난 뒤 한 번만 실행하면 결과가 같다 (dbt는 raw 전체에서 매번 다시 만듦).
+        # BashOperator는 종료 코드 99를 "건너뜀(skipped)"으로 처리한다.
+        if dag_run is not None and dag_run.run_type == "backfill":
+            return 'echo "백필 실행: dbt는 백필 후 한 번만 실행" && exit 99'
         # target/logs는 컨테이너 임시 경로에 둔다 (마운트된 레포 폴더를 더럽히지 않게)
-        return (
-            f"{DBT_BIN} --no-use-colors build --profiles-dir . "
-            "--target-path /tmp/dbt/target --log-path /tmp/dbt/logs"
-        )
+        return DBT_BUILD_CMD
 
     price_targets, dart_targets = plan_price_targets(), plan_dart_targets()
     ensure_raw_tables() >> [price_targets, dart_targets]
