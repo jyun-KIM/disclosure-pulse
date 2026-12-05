@@ -8,6 +8,7 @@
 
 - 수집이 끝나면 dbt build로 staging(뷰)·테스트를 갱신한다. 한쪽 수집이 끝내 실패해도 실행해서
   성공한 쪽은 반영한다 (trigger_rule=all_done). 이때도 DAG 실행은 실패로 남는다.
+- 태스크가 재시도를 모두 쓰고 최종 실패하면 Slack으로 알린다 (dags/common/alerts.py, 재시도마다 보내지 않음).
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ import pendulum
 from airflow.exceptions import AirflowSkipException
 from airflow.sdk import Param, dag, task
 
+from dags.common.alerts import task_failure_alert
 from ingestion.config import source_config
 
 log = logging.getLogger(__name__)
@@ -29,6 +31,12 @@ PRICE_CFG = source_config("daily_price")
 DART_CFG = source_config("dart_disclosure")
 DBT_PROJECT_DIR = "/opt/airflow/dbt"
 DBT_BIN = "/opt/dbt-venv/bin/dbt"  # Airflow와 분리된 dbt 전용 가상환경 (Dockerfile)
+# 실패 알림에 표시할 소스 이름 (태스크 ID → 소스). 없는 태스크는 '-'
+SOURCE_BY_TASK = {
+    "collect_daily_price": "daily_price",
+    "collect_dart_disclosure": "dart_disclosure",
+    "dbt_build": "dbt",
+}
 DBT_BUILD_CMD = f"{DBT_BIN} --no-use-colors build --profiles-dir . --target-path /tmp/dbt/target --log-path /tmp/dbt/logs"
 
 
@@ -90,6 +98,8 @@ def _retry_kwargs(cfg: dict) -> dict:
     start_date=pendulum.datetime(2026, 11, 1, tz=KST),  # tz 명시: pendulum 기본값은 UTC
     catchup=False,
     max_active_runs=1,
+    # 모든 태스크에 적용. 재시도가 남아 있으면 불리지 않고 최종 실패에서만 불린다.
+    default_args={"on_failure_callback": task_failure_alert(SOURCE_BY_TASK)},
     params={
         "target_date": Param(
             None,

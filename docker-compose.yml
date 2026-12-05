@@ -30,6 +30,9 @@ x-airflow-common:
     # dbt 접속 대상: 컨테이너 안에서는 서비스 이름·내부 포트 (.env의 WAREHOUSE_DB_PORT는 호스트용 5433)
     DBT_WAREHOUSE_HOST: warehouse-db
     DBT_WAREHOUSE_PORT: '5432'
+    # 실패 알림용 Slack 웹훅 Connection (DAG에선 conn_id="slack_alert"). 값은 .env의 SLACK_WEBHOOK_URL.
+    # Connection에 넣으면 Airflow가 로그에서 웹훅 주소를 ***로 가린다. 비어 있으면 알림은 로그로만 남는다.
+    AIRFLOW_CONN_SLACK_ALERT: '{"conn_type":"slackwebhook","password":"${SLACK_WEBHOOK_URL:-}"}'
   volumes:
     - ./dags:/opt/airflow/dags
     - ./ingestion:/opt/airflow/ingestion

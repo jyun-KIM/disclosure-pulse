@@ -37,6 +37,7 @@ DART 공시와 국내 주식 시세를 수집해 위 질문에 답할 수 있는
 
 ```
 dags/            Airflow DAG (오케스트레이션만 담당)
+  common/        DAG 공용 모듈 (실패 알림 등, DAG로 파싱하지 않음)
 ingestion/       외부 API 수집 코드 (Airflow 비의존)
   config/        API 한도·재시도, 휴장일 예외, Airflow pool 설정
   ddl/           raw 테이블 정의 (DAG가 매 실행 시 반복 적용)
@@ -86,6 +87,15 @@ docker compose ps
 |---|---|---|
 | Airflow UI | http://localhost:8080 | `.env`의 `AIRFLOW_ADMIN_USER` / `AIRFLOW_ADMIN_PASSWORD` |
 | 적재용 DB (Postgres) | `localhost:5433` | `.env`의 `WAREHOUSE_DB_*` |
+
+### 실패 알림 (Slack, 선택)
+
+태스크가 재시도를 모두 쓰고 최종 실패하면 Slack으로 알립니다 (대상 날짜·소스·오류·Airflow 로그 링크). 재시도 중에는 보내지 않습니다.
+
+1. Slack에서 Incoming Webhook을 만들고 주소를 `.env`의 `SLACK_WEBHOOK_URL`에 넣습니다. (웹훅 주소는 비밀값: 커밋·공유 금지)
+2. 환경 변수는 컨테이너를 다시 만들어야 반영됩니다: `docker compose up -d`
+
+비워 두면 알림 내용은 해당 태스크 로그에만 남습니다 (`Slack 웹훅 미설정`).
 
 ### 수동 실행 (특정 날짜 수집)
 

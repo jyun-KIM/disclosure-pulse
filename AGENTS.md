@@ -86,6 +86,8 @@
 - **멱등성 검증**: (1) 백필 전 계산이 끝난 mart 행을 저장해 두고, 같은 날짜를 다시 받은 백필 후 값이 바뀌지 않았는지 비교 (2) 한 달을 `--reprocess-behavior completed`로 다시 백필해 mart 전체 해시 비교. raw는 늘고 staging·mart는 그대로여야 함
 - **시장 수익률 테스트**: 실패는 가격제한폭(±30%) 초과만, ±15% 초과는 경고(원인 확인 후 예외 목록에 추가). 과거 최대 하락(-12%)으로 잡은 ±15% 실패 기준은 2026-07-31(+18.1%, 원천 데이터 정상)에서 틀림
 - **원천 데이터 변경**: DART는 같은 접수번호의 비고(`rm`)와 보고서명(`[첨부추가]`)을 나중에 바꾼다. raw는 받은 그대로 쌓고, 분석은 접수번호·접수일 기준이라 이벤트는 바뀌지 않게 분류 규칙을 둠. 재수집 36일·8,609건 중 보고서명 변경 3건, 비고 변경 63건, 그 외 필드 변경 0건
+- **실패 알림 (2-1)**: 태스크가 재시도를 모두 쓴 **최종 실패에만** Slack 알림(`on_failure_callback`을 DAG `default_args`로 전 태스크에 적용, 재시도 때는 불리지 않음). 전송은 Slack provider `SlackWebhookHook`(Connection `slack_alert`, compose가 `.env`의 `SLACK_WEBHOOK_URL`로 생성 → Airflow가 로그에서 웹훅 주소를 자동으로 가림), 메시지 조립은 순수 함수로 분리해 pytest(`dags/common/alerts.py`). 메시지 = 대상 날짜·실행일·소스·시도 횟수·오류(API 키 한 번 더 가림, 600자 제한)·Airflow 로그 링크. 웹훅 미설정·전송 실패 시 로그로만 남기고 예외를 던지지 않음(원래 실패를 가리지 않게). 직접 webhook 호출은 작업량은 같지만 비밀값 가리기를 직접 챙겨야 해서 기각. 알림 단위는 DAG 실행 1건이 아니라 태스크(매핑 태스크 = 날짜 1개)별
+- **DAG 공용 모듈**: `dags/common/`에 두고 `.airflowignore`로 DAG 파싱 대상에서 제외. import는 `dags.common...`(Airflow 3은 DAG 폴더를 `sys.path`에 넣지 않으므로 `PYTHONPATH=/opt/airflow` 기준)
 
 ## 중복·정확성 원칙
 - raw에는 받은 그대로 저장, **중복 제거는 staging에서** (원인 추적을 위해 원본 보존)
