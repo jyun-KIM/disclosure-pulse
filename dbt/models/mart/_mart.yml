@@ -1,0 +1,62 @@
+version: 2
+
+models:
+  - name: mart_market_return
+    description: 시장 일간 수익률 (KOSPI 전 종목 시가총액 가중, 지수 근사)
+    columns:
+      - name: trade_date
+        data_tests: [unique, not_null]
+      - name: market_return
+        data_tests: [not_null]
+
+  - name: mart_universe_kospi200
+    description: KOSPI 200 근사 유니버스. 5·11월 마지막 거래일 시가총액 상위 200 보통주, 6·12월 선물 만기 다음 날부터 적용
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [rebalance_base_date, stock_code]
+    columns:
+      - name: effective_from
+        data_tests: [not_null]
+      - name: effective_to
+        data_tests: [not_null]
+
+  - name: mart_disclosure_reaction
+    description: 공시 1건 = 1행. 공시 유형과 공시 후 1일·5일 수익률(원·초과), 거래량 비율
+    columns:
+      - name: rcept_no
+        data_tests: [unique, not_null]
+      - name: disclosure_type
+        description: 규칙표(seeds/disclosure_type_rules.csv)로 분류. 맞는 규칙이 없으면 '미분류'
+        data_tests: [not_null]
+      - name: classification_method
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [rule, unclassified]
+      - name: is_default_event
+        description: 기본 분석 대상. 원공시이면서 '증권 발행 서류'·'계열사 거래(공정위)'처럼 분석 제외 유형이 아닌 것
+      - name: in_universe
+        description: 이벤트 날짜에 KOSPI 200 근사 유니버스에 속했는지. 해당 시점 유니버스가 없으면 null
+      - name: return_status
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [complete, partial, pending, data_gap, missing_days, no_price]
+
+seeds:
+  - name: disclosure_type_rules
+    description: 보고서명(접두어 제외) 정규식 → 공시 유형. priority가 작은 규칙부터 대조해 처음 맞는 것 하나
+    config:
+      column_types:
+        priority: integer
+        pattern: text
+        disclosure_type: text
+        is_analysis_target: boolean
+        description: text
+    columns:
+      - name: priority
+        data_tests: [unique, not_null]
+      - name: pattern
+        data_tests: [not_null]

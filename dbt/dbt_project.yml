@@ -11,11 +11,18 @@ test-paths: ["tests"]
 flags:
   send_anonymous_usage_stats: false  # dbt 사용 통계 전송 끔
 
+vars:
+  # 앞 거래일과 이만큼(달력 일수) 넘게 떨어지면 수집이 빠진 구간으로 본다.
+  # KRX 최장 연휴(설·추석 + 주말)도 8일 안팎이라 10일이면 정상 휴장과 구분된다.
+  max_trading_gap_days: 10
+
 models:
   disclosure_pulse:
     staging:
       +schema: staging
       +materialized: view   # raw를 매번 다시 읽음. 저장 공간 없음, raw 변경 즉시 반영
+    intermediate:
+      +materialized: ephemeral  # DB 객체를 만들지 않고 mart 쿼리에 CTE로 들어감
     mart:
       +schema: mart
       +materialized: table
