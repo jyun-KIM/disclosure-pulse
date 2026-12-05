@@ -97,6 +97,12 @@ docker compose ps
 
 비워 두면 알림 내용은 해당 태스크 로그에만 남습니다 (`Slack 웹훅 미설정`).
 
+### 빈 날 점검과 놓친 실행
+
+- Mac·Docker가 꺼져 놓친 평일 실행은 다시 켜면 날짜별로 차례로 실행됩니다 (`catchup=True`).
+- 매 실행 끝에 "받았어야 할 날짜"에 성공한 수집이 있는지 점검합니다. 빠진 날이 있으면 `check_collection_gaps` 태스크가 실패하고 날짜 목록과 복구 명령이 알림으로 옵니다.
+- 앞에서 하나라도 실패하면 마지막 `fail_run_if_any_task_failed` 태스크가 실패해 DAG 실행이 실패로 표시됩니다.
+
 ### 수동 실행 (특정 날짜 수집)
 
 Airflow UI에서 `daily_batch` → Trigger → `target_date`에 날짜(YYYY-MM-DD) 입력. 또는:

@@ -9,6 +9,10 @@
 - 수집이 끝나면 dbt build로 staging(뷰)·테스트를 갱신한다. 한쪽 수집이 끝내 실패해도 실행해서
   성공한 쪽은 반영한다 (trigger_rule=all_done). 이때도 DAG 실행은 실패로 남는다.
 - 태스크가 재시도를 모두 쓰고 최종 실패하면 Slack으로 알린다 (dags/common/alerts.py, 재시도마다 보내지 않음).
+- catchup=True: Mac/Docker가 꺼져 놓친 스케줄은 다시 켰을 때 날짜별 실행으로 차례로 메운다 (max_active_runs=1).
+- 수집 뒤 빈 날 점검: 받았어야 할 날짜에 성공한 배치가 없으면 실패 → 알림 (ingestion/gaps.py).
+- 마지막 감시 태스크: 앞에서 하나라도 실패하면 실패해서 DAG 실행도 실패로 남긴다.
+  (말단이 all_done인 dbt_build뿐이면 수집이 실패해도 dbt가 성공하면 실행 전체가 "성공"이 됐다)
 """
 from __future__ import annotations
 
@@ -21,7 +25,7 @@ from airflow.exceptions import AirflowSkipException
 from airflow.sdk import Param, dag, task
 
 from dags.common.alerts import task_failure_alert
-from ingestion.config import source_config
+from ingestion.config import load_yaml, source_config
 
 log = logging.getLogger(__name__)
 
@@ -29,6 +33,7 @@ KST = pendulum.timezone("Asia/Seoul")
 WAREHOUSE_CONN_ID = "warehouse_db"
 PRICE_CFG = source_config("daily_price")
 DART_CFG = source_config("dart_disclosure")
+GAP_CFG = load_yaml("monitoring.yaml")["gap_check"]
 DBT_PROJECT_DIR = "/opt/airflow/dbt"
 DBT_BIN = "/opt/dbt-venv/bin/dbt"  # Airflow와 분리된 dbt 전용 가상환경 (Dockerfile)
 # 실패 알림에 표시할 소스 이름 (태스크 ID → 소스). 없는 태스크는 '-'
@@ -36,6 +41,7 @@ SOURCE_BY_TASK = {
     "collect_daily_price": "daily_price",
     "collect_dart_disclosure": "dart_disclosure",
     "dbt_build": "dbt",
+    "check_collection_gaps": "전체 (빈 날 점검)",
 }
 DBT_BUILD_CMD = f"{DBT_BIN} --no-use-colors build --profiles-dir . --target-path /tmp/dbt/target --log-path /tmp/dbt/logs"
 
@@ -96,7 +102,8 @@ def _retry_kwargs(cfg: dict) -> dict:
     dag_id="daily_batch",
     schedule="0 14 * * 1-5",
     start_date=pendulum.datetime(2026, 11, 1, tz=KST),  # tz 명시: pendulum 기본값은 UTC
-    catchup=False,
+    # 놓친 스케줄(머신 꺼짐 등)을 날짜별 실행으로 메운다. 각 실행은 자기 run_after 기준으로 대상 날짜를 계산한다.
+    catchup=True,
     max_active_runs=1,
     # 모든 태스크에 적용. 재시도가 남아 있으면 불리지 않고 최종 실패에서만 불린다.
     default_args={"on_failure_callback": task_failure_alert(SOURCE_BY_TASK)},
@@ -155,13 +162,41 @@ def daily_batch():
         # target/logs는 컨테이너 임시 경로에 둔다 (마운트된 레포 폴더를 더럽히지 않게)
         return DBT_BUILD_CMD
 
+    @task(trigger_rule="all_done")
+    def check_collection_gaps(dag_run=None) -> int:
+        """받았어야 할 날짜에 성공한 수집 배치가 없으면 실패 → 2-1 알림이 빈 날 목록과 복구 명령을 보낸다."""
+        from ingestion.gaps import check_gaps
+
+        # 백필은 여러 날짜를 동시에 채우는 중이라 아직 안 끝난 날을 빈 날로 오인한다 → 백필 후 정규 실행이 점검
+        if dag_run is not None and dag_run.run_type == "backfill":
+            raise AirflowSkipException("백필 실행: 빈 날 점검은 정규 실행에서")
+        run_date = pendulum.instance(dag_run.run_after).in_timezone(KST).date()
+        start = dt.date.fromisoformat(str(GAP_CFG["start_date"]))
+        conn = _warehouse_conn()
+        try:
+            checked = check_gaps(conn, start, run_date, int(GAP_CFG["max_listed_dates"]))
+        finally:
+            conn.close()
+        log.info("빈 날 없음: %s부터 실행일 %s 이전 몫까지 (거래일 %d일)", start, run_date, checked)
+        return checked
+
+    # 감시(watcher) 태스크: 앞에서 하나라도 실패하면 실행되어 실패한다 → DAG 실행이 실패로 남는다.
+    # 실패 원인은 이미 해당 태스크의 알림으로 갔으므로 이 태스크는 알림을 보내지 않는다.
+    @task(trigger_rule="one_failed", retries=0, on_failure_callback=None)
+    def fail_run_if_any_task_failed() -> None:
+        raise RuntimeError("앞선 태스크 중 실패가 있음 → DAG 실행을 실패로 표시 (원인은 실패한 태스크의 로그·알림)")
+
+    raw_tables = ensure_raw_tables()
     price_targets, dart_targets = plan_price_targets(), plan_dart_targets()
-    ensure_raw_tables() >> [price_targets, dart_targets]
+    raw_tables >> [price_targets, dart_targets]
     collected = [
         collect_daily_price.expand(target=price_targets),
         collect_dart_disclosure.expand(target=dart_targets),
     ]
-    collected >> dbt_build()
+    dbt, gaps = dbt_build(), check_collection_gaps()
+    collected >> dbt
+    collected >> gaps
+    [raw_tables, price_targets, dart_targets, *collected, dbt, gaps] >> fail_run_if_any_task_failed()
 
 
 daily_batch()
