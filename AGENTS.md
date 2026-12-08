@@ -91,6 +91,13 @@
 - **빈 날 점검 (2-2)**: 수집 뒤 `check_collection_gaps`(all_done)가 `ingestion/gaps.py`로 "받았어야 할 날짜"(실행일의 직전 거래일보다 앞선 날, 시세는 달력 거래일·공시는 모든 날, 시작일은 `ingestion/config/monitoring.yaml`)와 성공 배치를 비교. 빈 날이 있으면 태스크 실패 → 2-1 알림이 목록과 복구 명령을 보냄(알림 경로 하나). 지금 실행이 받는 날은 빼서 2-1 알림과 겹치지 않게, 백필 실행에선 건너뜀. 첫 점검에서 2025-01-07(시세·공시) 발견 → 수동 실행으로 복구
 - **감시 태스크 (2-2)**: 모든 태스크 뒤 `fail_run_if_any_task_failed`(`trigger_rule=one_failed`, 알림 없음). 하나라도 실패하면 DAG 실행이 실패로 남음. 말단이 all_done인 dbt뿐이면 수집이 실패해도 실행이 "성공"이 되던 문제(1-7 백필 2회) 해결
 - **DDL 교착 상태**: `ensure_raw_tables`가 DDL 4개를 한 트랜잭션으로 실행 → 동시에 도는 다른 실행의 적재와 교착(2025-01-07 유실 원인). 백필이 끼어 실행이 겹칠 때만 발생, 수정(파일마다 커밋 + 재시도)은 2-3
+- **맥 절전 (2-2 관찰)**: 로컬 운영 중 맥은 대부분 절전, Power Nap(DarkWake, macOS 기본값)의 짧은 깨어남 사이에 실행이 진행됨(시작 3~69분 지연). 깨우기 일정(`pmset`)은 쓰지 않고 그대로 둠. Docker VM 안 `CLOCK_MONOTONIC`은 절전 중 멈추고 `CLOCK_REALTIME`은 깨어날 때 앞으로 건너뜀 → Airflow 3 `execution_timeout`(supervisor가 monotonic으로 잼)은 절전 영향 없음, 실행 API JWT 만료(realtime)는 절전 한 번이 남은 유효 시간보다 길면 403(12/07 dbt_build 실패, 콜백 전에 프로세스가 죽어 알림 없음). 상세는 `docs/incidents/2026-12-stage2-ops-review.md` 6절
+- **2-3 추천안 (미확정, 사용자 선택 대기)**: 아래 각 항목은 사용자가 고른 뒤 구현하고, 확정되면 이 줄을 결정 내용으로 바꿀 것
+  - DDL 교착 상태: `ingestion/loader.py` `apply_ddl`을 DDL 파일마다 커밋 + `ensure_raw_tables` 재시도 2회(1분) + `lock_timeout` 1분
+  - 원인별 재시도(안 A): 다시 해도 소용없는 오류(키 없음·잘못된 키, DART 010/011/012·020 하루 한도·100/101, 공공데이터포털 게이트웨이 키 오류)는 `AirflowFailException`으로 즉시 실패, 나머지는 지금 재시도 유지. 대안 B(공개 시점 센서, reschedule 모드)는 기각 후보
+  - 실행 시간 제한: 모든 태스크 `execution_timeout` 3시간(목적은 멈춘 실행이 `max_active_runs=1` 때문에 catchup 전체를 막는 것 방지). monotonic 기준이라 더 줄여도 됨 → 값 재검토
+  - 마감 알림(`DeadlineAlert`): 6단계로 미룸(절전 환경에선 거의 매일 울림)
+  - 절전 대응: 실행 API `execution_api.jwt_expiration_time` 600초 → 6시간을 **docker-compose(로컬)에만** 설정, 6단계 클라우드에선 기본값으로 되돌림. 감시 태스크가 실패한 실행마다 요약 알림 1건(프로세스가 죽어 태스크 알림이 빠져도 최소 1건)
 - **DAG 공용 모듈**: `dags/common/`에 두고 `.airflowignore`로 DAG 파싱 대상에서 제외. import는 `dags.common...`(Airflow 3은 DAG 폴더를 `sys.path`에 넣지 않으므로 `PYTHONPATH=/opt/airflow` 기준)
 
 ## 중복·정확성 원칙
@@ -110,6 +117,7 @@
 - [x] **0단계 세팅**: 폴더 구조(`dags/`, `ingestion/`, `dbt/`, `streaming/`, `tools/`), docker-compose(Airflow + Postgres), `.env`/`.gitignore`, README 뼈대
 - [x] **1단계 배치**: 종목·일별 시세·공시 수집 DAG → raw 적재 → dbt staging/mart. 멱등성, 과거 기간 백필
 - [ ] **2단계 품질·운영**: dbt 테스트, 실패 시 Slack 알림, 재시도·타임아웃, 날짜 파티셔닝
+  - 진행: 2-1 Slack 실패 알림 ✅, 2-2 빈 날·지연 감지 ✅ → **다음 2-3 재시도·타임아웃**(결정 사항의 추천안) → 2-4 dbt 품질 테스트 보강(선택: 동일가중 시장 수익률) → 2-5 날짜 파티셔닝(6단계 BigQuery로 미루는 쪽 검토)
 - [ ] **3단계 스트리밍**: Kafka 추가, 업비트 프로듀서/컨슈머, 장중 데이터 저장 후 재생하는 도구
 - [ ] **4단계 장애·부하 실험**
   - 장애 실험: 컨슈머 강제 종료(중복), 웹소켓 끊기(유실), 컨슈머 지연(lag)
@@ -129,3 +137,10 @@
 - 설계 결정이 생기면 이 파일의 "결정 사항"에 한 줄씩 추가
 - 단계를 끝내면 위 체크리스트를 갱신
 - 이 파일은 Claude Code와 Codex가 함께 참고함. `CLAUDE.md`는 이 파일을 가리키기만 함
+- 대화와 설명은 한국어, 용어는 쉬운 말로 풀어서 설명
+- 단계는 작은 단위(2-1, 2-2 …)로 나누고, 단위마다 끝나면 설명하고 멈춤
+- 대안이 있는 설계 결정은 **선택지 표(장점·단점) + 추천 표시**로 보여 주고 사용자가 고른 뒤 구현
+- 커밋은 사용자가 요청할 때만, 바꾼 파일만. 원격 저장소 없음 → push 하지 않음
+- 비밀값: `.env`는 커밋 금지, API 키·Slack 웹훅 주소를 출력하거나 채팅에 붙여 달라고 하지 않음
+- 마지막 메시지에 질문과 선택지를 직접 적을 것 (사용자가 원격으로 메시지만 보며 따라오는 경우가 많음)
+- 장애·운영 문제는 `docs/incidents/`에 "처음 설계 → 문제 → 원인 → 해결 → DE·CS 관점" 형식으로 기록
