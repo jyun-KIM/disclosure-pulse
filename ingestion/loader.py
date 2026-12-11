@@ -19,14 +19,29 @@ RAW_TABLES = {
 }
 
 
-def apply_ddl(conn) -> list[str]:
-    """ingestion/ddl/*.sql을 이름 순으로 실행 (create ... if not exists라 반복 실행 안전)."""
+def apply_ddl(conn, lock_timeout_seconds: int = 60) -> list[str]:
+    """DDL 파일을 하나씩 커밋해 잠금 보유 시간을 줄인다.
+
+    모든 DDL을 한 트랜잭션으로 묶으면 이미 처리한 테이블의 잠금을 쥔 채 다음
+    테이블을 기다릴 수 있다. DDL은 모두 ``IF NOT EXISTS``라 부분 적용 후
+    다음 실행에서 이어서 처리해도 안전하다.
+    """
     applied = []
-    with conn.cursor() as cur:
-        for path in sorted(DDL_DIR.glob("*.sql")):
-            cur.execute(path.read_text(encoding="utf-8"))
-            applied.append(path.name)
-    conn.commit()
+    for path in sorted(DDL_DIR.glob("*.sql")):
+        try:
+            with conn.cursor() as cur:
+                # set_config(..., true)는 SET LOCAL과 같고, psycopg2/3 모두
+                # 파라미터 바인딩을 지원한다. 트랜잭션 commit 뒤 자동으로 해제된다.
+                cur.execute(
+                    "select set_config('lock_timeout', %s, true)",
+                    (f"{int(lock_timeout_seconds)}s",),
+                )
+                cur.execute(path.read_text(encoding="utf-8"))
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        applied.append(path.name)
     return applied
 
 

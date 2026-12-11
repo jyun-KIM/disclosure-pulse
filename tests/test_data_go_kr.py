@@ -42,8 +42,9 @@ def test_parse_empty_items_string():
 def test_gateway_error():
     body = {"OpenAPI_ServiceResponse": {"cmmMsgHeader": {
         "errMsg": "SERVICE_KEY_IS_NOT_REGISTERED_ERROR", "returnAuthMsg": "등록되지 않은 서비스키", "returnReasonCode": "30"}}}
-    with pytest.raises(DataGoKrError, match="SERVICE_KEY_IS_NOT_REGISTERED_ERROR"):
+    with pytest.raises(DataGoKrError, match="SERVICE_KEY_IS_NOT_REGISTERED_ERROR") as exc:
         parse_response(body)
+    assert exc.value.retryable is False
 
 
 def test_result_code_error():
@@ -91,5 +92,6 @@ def test_request_error_message_masks_key():
 
 
 def test_missing_key():
-    with pytest.raises(DataGoKrError, match="DATA_GO_KR_SERVICE_KEY"):
+    with pytest.raises(DataGoKrError, match="DATA_GO_KR_SERVICE_KEY") as exc:
         fetch_daily_prices(dt.date(2099, 1, 1), CFG, "")
+    assert exc.value.retryable is False

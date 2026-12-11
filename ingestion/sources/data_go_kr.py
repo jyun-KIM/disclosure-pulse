@@ -15,6 +15,10 @@ from ingestion.sources.base import FetchResult, RateLimiter, build_session, mask
 class DataGoKrError(RuntimeError):
     """API 오류. 메시지에는 인증키가 들어가지 않는다."""
 
+    def __init__(self, message: str, *, retryable: bool = True):
+        super().__init__(message)
+        self.retryable = retryable
+
 
 def parse_response(body: Any) -> tuple[int, list[dict[str, Any]]]:
     """응답 JSON → (전체 건수, 이번 페이지 레코드).
@@ -27,8 +31,12 @@ def parse_response(body: Any) -> tuple[int, list[dict[str, Any]]]:
         raise DataGoKrError(f"예상하지 못한 응답 형식: {type(body).__name__}")
     if "OpenAPI_ServiceResponse" in body:
         header = body["OpenAPI_ServiceResponse"].get("cmmMsgHeader", {})
+        err_msg = str(header.get("errMsg") or "")
+        auth_msg = str(header.get("returnAuthMsg") or "")
+        invalid_key = "SERVICE_KEY" in err_msg or "서비스키" in auth_msg or "서비스 키" in auth_msg
         raise DataGoKrError(
-            f"게이트웨이 오류 {header.get('returnReasonCode')}: {header.get('errMsg')} ({header.get('returnAuthMsg')})"
+            f"게이트웨이 오류 {header.get('returnReasonCode')}: {err_msg} ({auth_msg})",
+            retryable=not invalid_key,
         )
     try:
         response = body["response"]
@@ -54,7 +62,7 @@ def fetch_daily_prices(
 ) -> FetchResult:
     """대상 날짜의 시세를 모든 페이지에 걸쳐 받는다."""
     if not service_key:
-        raise DataGoKrError(f"환경변수 {cfg.get('service_key_env')}가 비어 있습니다")
+        raise DataGoKrError(f"환경변수 {cfg.get('service_key_env')}가 비어 있습니다", retryable=False)
     session = session or build_session(int(cfg["http_retries"]))
     limiter = RateLimiter(cfg["max_requests_per_second"])
     mask = masker(service_key)

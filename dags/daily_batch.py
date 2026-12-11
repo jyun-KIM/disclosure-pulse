@@ -21,10 +21,10 @@ import logging
 import os
 
 import pendulum
-from airflow.exceptions import AirflowSkipException
 from airflow.sdk import Param, dag, task
+from airflow.sdk.exceptions import AirflowFailException, AirflowSkipException
 
-from dags.common.alerts import task_failure_alert
+from dags.common.alerts import run_failure_alert, task_failure_alert
 from ingestion.config import load_yaml, source_config
 
 log = logging.getLogger(__name__)
@@ -34,6 +34,8 @@ WAREHOUSE_CONN_ID = "warehouse_db"
 PRICE_CFG = source_config("daily_price")
 DART_CFG = source_config("dart_disclosure")
 GAP_CFG = load_yaml("monitoring.yaml")["gap_check"]
+DDL_CFG = load_yaml("monitoring.yaml")["ddl"]
+TASK_CFG = load_yaml("monitoring.yaml")["task"]
 DBT_PROJECT_DIR = "/opt/airflow/dbt"
 DBT_BIN = "/opt/dbt-venv/bin/dbt"  # Airflow와 분리된 dbt 전용 가상환경 (Dockerfile)
 # 실패 알림에 표시할 소스 이름 (태스크 ID → 소스). 없는 태스크는 '-'
@@ -54,13 +56,19 @@ def _warehouse_conn():
 
 def _collect(source: str, target: dict, fetch, run_id: str, try_number: int) -> dict:
     """수집 1회를 실행하고 결과를 로그로 남긴다. 판정 규칙은 ingestion.collect.run_collection."""
-    from ingestion.collect import batch_id_for, run_collection
+    from ingestion.collect import batch_id_for, is_non_retryable_error, run_collection
 
     target_date = dt.date.fromisoformat(target["target_date"])
     batch_id = batch_id_for(source, target_date, run_id, try_number)
     conn = _warehouse_conn()
     try:
-        out = run_collection(conn, source, batch_id, target_date, bool(target["expected_trading"]), fetch)
+        try:
+            out = run_collection(conn, source, batch_id, target_date, bool(target["expected_trading"]), fetch)
+        except Exception as exc:
+            if is_non_retryable_error(exc):
+                # 남은 Airflow 재시도를 건너뛰고 즉시 최종 실패시킨다.
+                raise AirflowFailException(str(exc)) from exc
+            raise
     finally:
         conn.close()
 
@@ -106,7 +114,10 @@ def _retry_kwargs(cfg: dict) -> dict:
     catchup=True,
     max_active_runs=1,
     # 모든 태스크에 적용. 재시도가 남아 있으면 불리지 않고 최종 실패에서만 불린다.
-    default_args={"on_failure_callback": task_failure_alert(SOURCE_BY_TASK)},
+    default_args={
+        "on_failure_callback": task_failure_alert(SOURCE_BY_TASK),
+        "execution_timeout": dt.timedelta(minutes=int(TASK_CFG["execution_timeout_minutes"])),
+    },
     params={
         "target_date": Param(
             None,
@@ -119,13 +130,16 @@ def _retry_kwargs(cfg: dict) -> dict:
     doc_md=__doc__,
 )
 def daily_batch():
-    @task
+    @task(
+        retries=int(DDL_CFG["retries"]),
+        retry_delay=dt.timedelta(minutes=int(DDL_CFG["retry_delay_minutes"])),
+    )
     def ensure_raw_tables() -> list[str]:
         from ingestion.loader import apply_ddl
 
         conn = _warehouse_conn()
         try:
-            return apply_ddl(conn)
+            return apply_ddl(conn, lock_timeout_seconds=int(DDL_CFG["lock_timeout_seconds"]))
         finally:
             conn.close()
 
@@ -181,8 +195,8 @@ def daily_batch():
         return checked
 
     # 감시(watcher) 태스크: 앞에서 하나라도 실패하면 실행되어 실패한다 → DAG 실행이 실패로 남는다.
-    # 실패 원인은 이미 해당 태스크의 알림으로 갔으므로 이 태스크는 알림을 보내지 않는다.
-    @task(trigger_rule="one_failed", retries=0, on_failure_callback=None)
+    # 원인 태스크의 상세 알림과 별도로, 실행 단위 실패 요약을 한 건 보낸다.
+    @task(trigger_rule="one_failed", retries=0, on_failure_callback=run_failure_alert())
     def fail_run_if_any_task_failed() -> None:
         raise RuntimeError("앞선 태스크 중 실패가 있음 → DAG 실행을 실패로 표시 (원인은 실패한 태스크의 로그·알림)")
 

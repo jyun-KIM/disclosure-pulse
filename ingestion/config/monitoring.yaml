@@ -5,3 +5,12 @@ gap_check:
   start_date: 2024-11-29
   # 알림에 소스별로 나열할 최대 날짜 수 (나머지는 "외 N일")
   max_listed_dates: 10
+
+# 동시 실행·멈춤 방어 설정 (2-3)
+ddl:
+  lock_timeout_seconds: 60
+  retries: 2
+  retry_delay_minutes: 1
+
+task:
+  execution_timeout_minutes: 180

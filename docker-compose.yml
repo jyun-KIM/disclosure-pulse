@@ -18,6 +18,9 @@ x-airflow-common:
     AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY:?.env에 AIRFLOW_FERNET_KEY를 생성해 넣으세요}
     AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET:?.env에 AIRFLOW_JWT_SECRET을 생성해 넣으세요}
     AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
+    # 로컬 Mac 절전 중에도 Airflow Execution API 토큰이 만료되지 않도록 6시간으로 연장.
+    # 클라우드 운영으로 옮길 때는 기본값으로 되돌린다.
+    AIRFLOW__EXECUTION_API__JWT_EXPIRATION_TIME: '21600'
     # 스케줄 해석 기준 시간대. 내부 저장은 항상 UTC.
     AIRFLOW__CORE__DEFAULT_TIMEZONE: Asia/Seoul
     AIRFLOW__CORE__LOAD_EXAMPLES: 'false'

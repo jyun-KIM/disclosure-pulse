@@ -131,3 +131,41 @@ def task_failure_alert(source_by_task: Mapping[str, str], conn_id: str = SLACK_C
         send_alert(text, conn_id)
 
     return _callback
+
+
+def format_run_failure_message(dag_run: Any, failed_tasks: list[Any], run_date_kst: str | None) -> str:
+    """감시 태스크가 보내는 DAG 실행 단위 실패 요약을 만든다."""
+    lines = [
+        ":rotating_light: *daily_batch* 실행 실패 요약",
+        f"• 실행일: {run_date_kst or '-'} KST",
+        f"• run_id: `{getattr(dag_run, 'run_id', '-')}`",
+        f"• 실패 태스크: {len(failed_tasks)}개",
+    ]
+    for failed in failed_tasks:
+        map_index = getattr(failed, "map_index", -1)
+        suffix = f" (map_index={map_index})" if map_index not in (-1, None) else ""
+        lines.append(f"  • `{getattr(failed, 'task_id', '?')}`{suffix}")
+    return "\n".join(lines)
+
+
+def run_failure_alert(conn_id: str = SLACK_CONN_ID) -> Callable[[dict], None]:
+    """감시 태스크용 callback. 실행마다 실패 태스크 요약을 한 번 보낸다."""
+
+    def _callback(context: dict) -> None:
+        try:
+            dag_run = context["dag_run"]
+            current_task_id = context["ti"].task_id
+            failed_tasks = [
+                ti for ti in dag_run.get_task_instances()
+                if getattr(ti, "state", None) == "failed" and ti.task_id != current_task_id
+            ]
+            run_after = getattr(dag_run, "run_after", None)
+            run_date_kst = run_after.astimezone(KST).date().isoformat() if run_after else None
+            text = format_run_failure_message(dag_run, failed_tasks, run_date_kst)
+        except Exception:
+            log.exception("실행 실패 요약 조립 실패 → 최소 정보로 보냄")
+            ti = context.get("ti")
+            text = f":rotating_light: DAG 실행 실패: {getattr(ti, 'dag_id', '?')} (실패 태스크 목록은 Airflow 로그)"
+        send_alert(text, conn_id)
+
+    return _callback

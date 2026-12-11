@@ -3,7 +3,8 @@ import datetime as dt
 
 import pytest
 
-from ingestion.collect import EmptyOnTradingDay, IncompleteFetch, batch_id_for, run_collection
+from ingestion.collect import EmptyOnTradingDay, IncompleteFetch, batch_id_for, is_non_retryable_error, run_collection
+from ingestion.sources.dart import DartError
 from ingestion.sources.base import FetchResult
 
 DAY = dt.date(2099, 1, 1)
@@ -85,3 +86,8 @@ def test_calendar_mismatch_flag():
 
 def test_batch_id_format():
     assert batch_id_for("dart_disclosure", DAY, "manual__x", 2) == "dart_disclosure__2099-01-01__manual__x__try2"
+
+
+def test_non_retryable_source_error_is_detected():
+    assert is_non_retryable_error(DartError("API 오류 020", retryable=False))
+    assert not is_non_retryable_error(EmptyOnTradingDay("공개 지연"))

@@ -58,6 +58,15 @@ def test_parse_error_status(status):
         parse_response({"status": status, "message": "x"})
 
 
+def test_permanent_status_is_not_retryable_but_maintenance_is():
+    with pytest.raises(DartError) as permanent:
+        parse_response({"status": "020", "message": "일일 요청 제한 초과"})
+    with pytest.raises(DartError) as temporary:
+        parse_response({"status": "800", "message": "점검"})
+    assert permanent.value.retryable is False
+    assert temporary.value.retryable is True
+
+
 def test_fetch_paginates_with_fixed_params_and_hides_key():
     session = FakeSession([ok(3, 2, [rec("1"), rec("2")]), ok(3, 2, [rec("3")])])
     result = fetch_disclosures(dt.date(2099, 1, 1), CFG, KEY, session=session)
@@ -88,5 +97,6 @@ def test_request_error_message_masks_key():
 
 
 def test_missing_key():
-    with pytest.raises(DartError, match="DART_API_KEY"):
+    with pytest.raises(DartError, match="DART_API_KEY") as exc:
         fetch_disclosures(dt.date(2099, 1, 1), CFG, "")
+    assert exc.value.retryable is False

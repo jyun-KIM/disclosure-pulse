@@ -28,6 +28,11 @@ class IncompleteFetch(RuntimeError):
     """API가 알려준 전체 건수만큼 받지 못했다."""
 
 
+def is_non_retryable_error(exc: BaseException) -> bool:
+    """Airflow 재시도를 해도 해결되지 않는 소스 오류인지 판정한다."""
+    return getattr(exc, "retryable", True) is False
+
+
 @dataclass(frozen=True)
 class Outcome:
     batch_id: str

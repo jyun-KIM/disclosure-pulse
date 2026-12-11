@@ -18,10 +18,16 @@ from ingestion.sources.base import FetchResult, RateLimiter, build_session, mask
 
 OK = "000"
 NO_DATA = "013"  # 조회된 데이터가 없음 → 오류가 아니라 0건
+# 인증·권한·요청 형식·일일 한도 오류. 같은 요청을 반복해도 해결되지 않는다.
+NON_RETRYABLE_STATUS = frozenset({"010", "011", "012", "020", "100", "101"})
 
 
 class DartError(RuntimeError):
     """API 오류. 메시지에는 인증키가 들어가지 않는다."""
+
+    def __init__(self, message: str, *, retryable: bool = True):
+        super().__init__(message)
+        self.retryable = retryable
 
 
 def parse_response(body: Any) -> tuple[int, int, list[dict[str, Any]]]:
@@ -35,7 +41,10 @@ def parse_response(body: Any) -> tuple[int, int, list[dict[str, Any]]]:
     if status == NO_DATA:
         return 0, 0, []
     if status != OK:
-        raise DartError(f"API 오류 {status}: {body.get('message')}")
+        raise DartError(
+            f"API 오류 {status}: {body.get('message')}",
+            retryable=status not in NON_RETRYABLE_STATUS,
+        )
     try:
         return int(body["total_count"]), int(body["total_page"]), list(body.get("list") or [])
     except (KeyError, TypeError, ValueError) as e:
@@ -50,7 +59,7 @@ def fetch_disclosures(
 ) -> FetchResult:
     """대상 날짜(접수일)의 공시 목록을 모든 페이지에 걸쳐 받는다."""
     if not api_key:
-        raise DartError(f"환경변수 {cfg.get('api_key_env')}가 비어 있습니다")
+        raise DartError(f"환경변수 {cfg.get('api_key_env')}가 비어 있습니다", retryable=False)
     session = session or build_session(int(cfg["http_retries"]))
     limiter = RateLimiter(cfg["max_requests_per_second"])
     mask = masker(api_key)

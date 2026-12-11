@@ -66,3 +66,31 @@ def test_send_alert_without_webhook_only_logs(caplog):
     # 호스트 venv에는 Airflow가 없다 → Connection을 못 찾은 것과 같은 경로 (미설정 → 로그만)
     assert alerts.send_alert("테스트 알림") is False
     assert "Slack 웹훅 미설정" in caplog.text and "테스트 알림" in caplog.text
+
+
+def test_run_failure_message_lists_failed_tasks():
+    dag_run = SimpleNamespace(run_id="scheduled__x")
+    failed = [SimpleNamespace(task_id="collect_daily_price", map_index=0), SimpleNamespace(task_id="dbt_build", map_index=-1)]
+    text = alerts.format_run_failure_message(dag_run, failed, "2026-12-08")
+    assert "실행 실패 요약" in text
+    assert "실패 태스크: 2개" in text
+    assert "collect_daily_price" in text and "map_index=0" in text
+    assert "dbt_build" in text
+
+
+def test_run_failure_callback_sends_one_summary(monkeypatch):
+    sent = []
+    monkeypatch.setattr(alerts, "send_alert", lambda text, conn_id: sent.append((text, conn_id)))
+    watcher = SimpleNamespace(task_id="fail_run_if_any_task_failed", dag_id="daily_batch")
+    dag_run = SimpleNamespace(
+        run_id="scheduled__x",
+        run_after=dt.datetime(2026, 12, 8, 5, 0, tzinfo=dt.timezone.utc),
+        get_task_instances=lambda: [
+            SimpleNamespace(task_id="collect_daily_price", state="failed", map_index=0),
+            SimpleNamespace(task_id="fail_run_if_any_task_failed", state="failed", map_index=-1),
+        ],
+    )
+    alerts.run_failure_alert()({"ti": watcher, "dag_run": dag_run})
+    assert len(sent) == 1
+    assert "collect_daily_price" in sent[0][0]
+    assert "fail_run_if_any_task_failed" not in sent[0][0]
