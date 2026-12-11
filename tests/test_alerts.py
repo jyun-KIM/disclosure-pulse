@@ -81,16 +81,33 @@ def test_run_failure_message_lists_failed_tasks():
 def test_run_failure_callback_sends_one_summary(monkeypatch):
     sent = []
     monkeypatch.setattr(alerts, "send_alert", lambda text, conn_id: sent.append((text, conn_id)))
-    watcher = SimpleNamespace(task_id="fail_run_if_any_task_failed", dag_id="daily_batch")
-    dag_run = SimpleNamespace(
-        run_id="scheduled__x",
-        run_after=dt.datetime(2026, 12, 8, 5, 0, tzinfo=dt.timezone.utc),
-        get_task_instances=lambda: [
-            SimpleNamespace(task_id="collect_daily_price", state="failed", map_index=0),
-            SimpleNamespace(task_id="fail_run_if_any_task_failed", state="failed", map_index=-1),
-        ],
-    )
+    calls = []
+
+    def breadcrumbs(dag_id, run_id):
+        # Airflow 3 Task SDK(RuntimeTaskInstance.get_task_breadcrumbs)와 같은 모양: 끝난 태스크만, dict
+        calls.append((dag_id, run_id))
+        return [
+            {"task_id": "ensure_raw_tables", "map_index": -1, "state": "success"},
+            {"task_id": "collect_daily_price", "map_index": 0, "state": "failed"},
+            {"task_id": "collect_dart_disclosure", "map_index": 1, "state": "upstream_failed"},
+            {"task_id": "fail_run_if_any_task_failed", "map_index": -1, "state": "failed"},
+        ]
+
+    watcher = SimpleNamespace(task_id="fail_run_if_any_task_failed", dag_id="daily_batch", get_task_breadcrumbs=breadcrumbs)
+    # 실제 Airflow 3의 context dag_run에는 get_task_instances()가 없다 → 쓰면 안 됨
+    dag_run = SimpleNamespace(run_id="scheduled__x", run_after=dt.datetime(2026, 12, 8, 5, 0, tzinfo=dt.timezone.utc))
     alerts.run_failure_alert()({"ti": watcher, "dag_run": dag_run})
+    assert calls == [("daily_batch", "scheduled__x")]
     assert len(sent) == 1
-    assert "collect_daily_price" in sent[0][0]
-    assert "fail_run_if_any_task_failed" not in sent[0][0]
+    text = sent[0][0]
+    assert "실패 태스크: 1개" in text
+    assert "collect_daily_price" in text and "map_index=0" in text
+    assert "fail_run_if_any_task_failed" not in text and "ensure_raw_tables" not in text
+
+
+def test_run_failure_callback_falls_back_when_lookup_fails(monkeypatch):
+    sent = []
+    monkeypatch.setattr(alerts, "send_alert", lambda text, conn_id: sent.append(text))
+    watcher = SimpleNamespace(task_id="fail_run_if_any_task_failed", dag_id="daily_batch")  # breadcrumbs API 없음
+    alerts.run_failure_alert()({"ti": watcher, "dag_run": SimpleNamespace(run_id="scheduled__x", run_after=None)})
+    assert len(sent) == 1 and "DAG 실행 실패: daily_batch" in sent[0]

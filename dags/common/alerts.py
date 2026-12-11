@@ -13,6 +13,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 from zoneinfo import ZoneInfo
 
@@ -136,7 +137,7 @@ def task_failure_alert(source_by_task: Mapping[str, str], conn_id: str = SLACK_C
 def format_run_failure_message(dag_run: Any, failed_tasks: list[Any], run_date_kst: str | None) -> str:
     """감시 태스크가 보내는 DAG 실행 단위 실패 요약을 만든다."""
     lines = [
-        ":rotating_light: *daily_batch* 실행 실패 요약",
+        f":rotating_light: *{getattr(dag_run, 'dag_id', None) or 'daily_batch'}* 실행 실패 요약",
         f"• 실행일: {run_date_kst or '-'} KST",
         f"• run_id: `{getattr(dag_run, 'run_id', '-')}`",
         f"• 실패 태스크: {len(failed_tasks)}개",
@@ -148,17 +149,30 @@ def format_run_failure_message(dag_run: Any, failed_tasks: list[Any], run_date_k
     return "\n".join(lines)
 
 
+def failed_tasks_in_run(ti: Any, run_id: str) -> list[SimpleNamespace]:
+    """같은 실행에서 최종 실패한 태스크 목록 (자기 자신 제외).
+
+    Airflow 3 태스크는 메타 DB에 직접 접근하지 못한다. 그래서 context의 dag_run에는
+    `get_task_instances()`가 없고, Task SDK가 실행 API를 거쳐 주는 breadcrumbs
+    (끝난 태스크의 task_id·map_index·state)를 쓴다. get_task_states()는 매핑 태스크를
+    "task_id_번호" 문자열로 합쳐 돌려줘서 task_id에 '_'가 있으면 다시 나눌 수 없다.
+    """
+    failed = []
+    for crumb in ti.get_task_breadcrumbs(dag_id=ti.dag_id, run_id=run_id):
+        state = crumb.get("state")
+        if getattr(state, "value", state) != "failed" or crumb.get("task_id") == ti.task_id:
+            continue
+        failed.append(SimpleNamespace(task_id=crumb.get("task_id"), map_index=crumb.get("map_index", -1)))
+    return failed
+
+
 def run_failure_alert(conn_id: str = SLACK_CONN_ID) -> Callable[[dict], None]:
     """감시 태스크용 callback. 실행마다 실패 태스크 요약을 한 번 보낸다."""
 
     def _callback(context: dict) -> None:
         try:
             dag_run = context["dag_run"]
-            current_task_id = context["ti"].task_id
-            failed_tasks = [
-                ti for ti in dag_run.get_task_instances()
-                if getattr(ti, "state", None) == "failed" and ti.task_id != current_task_id
-            ]
+            failed_tasks = failed_tasks_in_run(context["ti"], dag_run.run_id)
             run_after = getattr(dag_run, "run_after", None)
             run_date_kst = run_after.astimezone(KST).date().isoformat() if run_after else None
             text = format_run_failure_message(dag_run, failed_tasks, run_date_kst)
