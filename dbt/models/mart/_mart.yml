@@ -8,6 +8,12 @@ models:
         data_tests: [unique, not_null]
       - name: market_return
         data_tests: [not_null]
+      - name: stock_count
+        data_tests: [not_null]
+      - name: log_market_return
+        data_tests: [not_null]
+      - name: cum_log_market_return
+        data_tests: [not_null]
 
   - name: mart_universe_kospi200
     description: KOSPI 200 근사 유니버스. 5·11월 마지막 거래일 시가총액 상위 200 보통주, 6·12월 선물 만기 다음 날부터 적용

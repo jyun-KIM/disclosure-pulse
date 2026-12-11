@@ -18,6 +18,7 @@ models:
         data_tests: [not_null]
       - name: has_trades
         description: 거래량 > 0. false면 시가·고가·저가는 null, 종가는 직전 종가
+        data_tests: [not_null]
 
   - name: stg_dart__disclosure
     description: DART 공시 목록 (KOSPI, 모든 버전). 정정공시는 원공시와 짝짓지 않고 종류만 분류

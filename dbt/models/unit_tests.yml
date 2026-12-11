@@ -1,0 +1,391 @@
+version: 2
+
+# dbt native unit tests이다. given은 작은 가짜 입력이고, 실제 raw/staging/mart
+# 테이블을 읽지 않는다. expect의 숫자는 모델 실행 결과를 복사하지 않고
+# AGENTS.md의 계산 규칙을 손으로 전개해 적는다.
+unit_tests:
+  - name: mart_market_return__hand_calculated_cap_weighted
+    model: mart_market_return
+    description: 전일 시가총액을 오늘 시가총액/(1+수익률)로 복원한 뒤 시장 수익률을 계산한다.
+    given:
+      - input: ref('int_stock_daily_returns')
+        format: sql
+        rows: |
+          select date '2026-01-05' as trade_date, 1::bigint as day_index, 1::bigint as segment_id,
+                 0.10::double precision as daily_return, 1100::bigint as market_cap
+          union all
+          select date '2026-01-05', 1::bigint, 1::bigint,
+                 0.00::double precision, 500::bigint
+          union all
+          select date '2026-01-05', 1::bigint, 1::bigint,
+                 -0.05::double precision, 950::bigint
+    expect:
+      format: sql
+      # 손계산: 전일 시총 = 1100/1.10=1000, 500/1=500, 950/0.95=1000.
+      # 분자 = 1000*0.10 + 500*0 - 1000*0.05 = 50,
+      # 분모 = 1000+500+1000 = 2500, 따라서 시장 수익률 = 50/2500 = 0.02.
+      # log(1+0.02) = 0.01980262729617973이고, 첫 날이므로 누적값도 같다.
+      rows: |
+        select date '2026-01-05' as trade_date,
+               1::bigint as day_index,
+               1::bigint as segment_id,
+               0.02::double precision as market_return,
+               3::bigint as stock_count,
+               0.01980262729617973::double precision as log_market_return,
+               0.01980262729617973::double precision as cum_log_market_return
+
+  - name: stg_krx__daily_price__no_trade_zero_prices
+    model: stg_krx__daily_price
+    description: API가 거래 없는 날의 시가·고가·저가를 0으로 주면 가격이 아니라 null로 보존한다.
+    given:
+      - input: source('raw', 'daily_price')
+        format: sql
+        rows: |
+          select date '2026-01-05' as target_date,
+                 'krx__2026-01-05__unit__try1'::text as batch_id,
+                 '{"basDt":"20260105","srtnCd":"000001","isinCd":"KR7000000001","itmsNm":"테스트","mrktCtg":"KOSPI","mkp":"0","hipr":"0","lopr":"0","clpr":"100","vs":"0","fltRt":"0","trqu":"0","trPrc":"0","lstgStCnt":"1000","mrktTotAmt":"100000"}'::jsonb as payload,
+                 timestamptz '2026-01-06 01:00:00+00' as ingested_at
+      - input: source('raw', 'ingestion_batch')
+        format: sql
+        rows: |
+          select date '2026-01-05' as target_date,
+                 'krx__2026-01-05__unit__try1'::text as batch_id,
+                 'daily_price'::text as source,
+                 'success'::text as status,
+                 1::bigint as loaded_count,
+                 timestamptz '2026-01-06 01:01:00+00' as finished_at
+    expect:
+      format: sql
+      # 손계산: trqu(거래량)=0 이므로 AGENTS.md 규칙상 시가·고가·저가는
+      # API의 0을 가격으로 쓰지 않고 null, has_trades는 false다. 종가는
+      # 직전 종가가 유지되어 100이고, vs=0은 그대로 0이다.
+      rows: |
+        select date '2026-01-05' as trade_date,
+               '000001'::text as stock_code,
+               'KR7000000001'::text as isin_code,
+               '테스트'::text as stock_name,
+               'KOSPI'::text as market,
+               null::bigint as open_price,
+               null::bigint as high_price,
+               null::bigint as low_price,
+               100::bigint as close_price,
+               0::bigint as price_change,
+               0::numeric as change_rate_pct,
+               0::bigint as volume,
+               0::bigint as trade_value,
+               1000::bigint as listed_shares,
+               100000::bigint as market_cap,
+               false as has_trades,
+               'krx__2026-01-05__unit__try1'::text as batch_id,
+               timestamptz '2026-01-06 01:00:00+00' as ingested_at
+
+  - name: int_stock_daily_returns__source_return_and_no_trade
+    model: int_stock_daily_returns
+    description: 거래 없는 날은 0%로 유지하고, 액면분할처럼 전일 종가가 깨지는 날은 거래소 기준가 수식으로 계산한다.
+    given:
+      - input: ref('stg_krx__daily_price')
+        format: sql
+        rows: |
+          select date '2026-01-05' as trade_date,
+                 '000001'::text as stock_code,
+                 100::bigint as close_price,
+                 0::bigint as price_change,
+                 0::bigint as volume,
+                 1000::bigint as market_cap
+          union all
+          select date '2026-01-06',
+                 '000001'::text,
+                 150::bigint,
+                 100::bigint,
+                 100::bigint,
+                 1100::bigint
+      - input: ref('int_trading_days')
+        format: sql
+        rows: |
+          select date '2026-01-05' as trade_date, 1::bigint as day_index, 1::bigint as segment_id
+          union all
+          select date '2026-01-06', 2::bigint, 1::bigint
+    expect:
+      format: sql
+      # 손계산: 첫 날은 vs=0이므로 0/(100-0)=0, log(1+0)=0이다.
+      # 둘째 날은 AGENTS.md 수식대로 vs/(종가-vs)=100/(150-100)=2.0이다.
+      # 전일 종가 100을 단순 비교하면 150/100-1=0.5로 보이지만,
+      # 기준가가 50으로 조정된 split-like 사례에서는 2.0이 정답이다.
+      rows: |
+        select '000001'::text as stock_code,
+               date '2026-01-05' as trade_date,
+               1::bigint as day_index,
+               1::bigint as segment_id,
+               0.0::double precision as daily_return,
+               0::bigint as volume,
+               1000::bigint as market_cap,
+               0.0::double precision as log_return,
+               0.0::double precision as cum_log_return,
+               0::bigint as cum_volume,
+               1::bigint as cum_rows
+        union all
+        select '000001'::text,
+               date '2026-01-06',
+               2::bigint,
+               1::bigint,
+               2.0::double precision,
+               100::bigint,
+               1100::bigint,
+               1.0986122886681098::double precision,
+               1.0986122886681098::double precision,
+               100::bigint,
+               2::bigint
+
+  - name: int_disclosure_events__holiday_uses_next_trading_day
+    model: int_disclosure_events
+    description: 토요일 접수 공시는 다음 거래일을 day 0으로 잡고 직전 거래일의 기준가를 사용할 수 있게 한다.
+    given:
+      - input: ref('stg_dart__disclosure')
+        format: sql
+        rows: |
+          select '20260103000001'::text as rcept_no,
+                 date '2026-01-03' as rcept_date,
+                 '00123456'::text as corp_code,
+                 '테스트회사'::text as corp_name,
+                 '000001'::text as stock_code,
+                 '주요경영사항'::text as report_nm,
+                 '주요경영사항'::text as report_base_nm,
+                 'original'::text as disclosure_kind
+      - input: ref('disclosure_type_rules')
+        format: sql
+        rows: |
+          select 1::integer as priority,
+                 '^주요경영사항$'::text as pattern,
+                 '주요경영사항'::text as disclosure_type,
+                 true as is_analysis_target
+      - input: ref('int_trading_days')
+        format: sql
+        rows: |
+          select date '2026-01-02' as trade_date, 10::bigint as day_index, 1::bigint as segment_id, 1::bigint as gap_days
+          union all
+          select date '2026-01-05', 11::bigint, 1::bigint, 3::bigint
+    expect:
+      format: sql
+      # 손계산: 2026-01-03(토)은 거래일이 아니므로 rcept_date 이상인
+      # 첫 거래일 2026-01-05(월)이 day 0(event_date), i0=11이다.
+      # 그 직전 거래일은 2026-01-02(금), gap_days=3<=10이므로 has_base_day=true.
+      # 실제 1일·5일 종가 창은 다음 mart 유닛 테스트에서 day 1/day 5까지 확인한다.
+      rows: |
+        select '20260103000001'::text as rcept_no,
+               date '2026-01-03' as rcept_date,
+               '00123456'::text as corp_code,
+               '테스트회사'::text as corp_name,
+               '000001'::text as stock_code,
+               '주요경영사항'::text as report_nm,
+               '주요경영사항'::text as report_base_nm,
+               'original'::text as disclosure_kind,
+               '주요경영사항'::text as disclosure_type,
+               'rule'::text as classification_method,
+               false as is_subsidiary_matter,
+               true as is_default_event,
+               date '2026-01-05' as event_date,
+               11::bigint as i0,
+               1::bigint as seg,
+               true as has_base_day
+
+  - name: mart_disclosure_reaction__holiday_day1_day5_windows
+    model: mart_disclosure_reaction
+    description: 월요일 day 0 공시의 기준가는 금요일 종가이고 day 1/day 5까지 수익률 창을 계산한다.
+    given:
+      - input: ref('int_disclosure_events')
+        format: sql
+        rows: |
+          select '20260103000001'::text as rcept_no,
+                 date '2026-01-03' as rcept_date,
+                 '00123456'::text as corp_code,
+                 '테스트회사'::text as corp_name,
+                 '000001'::text as stock_code,
+                 '주요경영사항'::text as report_nm,
+                 '주요경영사항'::text as report_base_nm,
+                 'original'::text as disclosure_kind,
+                 '주요경영사항'::text as disclosure_type,
+                 'rule'::text as classification_method,
+                 false as is_subsidiary_matter,
+                 true as is_default_event,
+                 date '2026-01-05' as event_date,
+                 21::bigint as i0,
+                 1::bigint as seg,
+                 true as has_base_day
+      - input: ref('int_trading_days')
+        format: sql
+        rows: |
+          with days as (select generate_series(1, 26)::bigint as day_index)
+          select case
+                     when day_index < 21 then date '2025-12-14' + (day_index - 1)::integer
+                     when day_index = 21 then date '2026-01-05'
+                     else date '2026-01-05' + (day_index - 21)::integer
+                 end as trade_date,
+                 day_index,
+                 1::bigint as segment_id
+          from days
+      - input: ref('int_stock_daily_returns')
+        format: sql
+        rows: |
+          with days as (select generate_series(1, 26)::bigint as day_index),
+          rates as (
+              select day_index,
+                     case
+                         when day_index = 21 then 0.10
+                         when day_index = 22 then 0.20
+                         when day_index between 23 and 26 then 0.05
+                         else 0.00
+                     end::double precision as daily_return
+              from days
+          )
+          select '000001'::text as stock_code,
+                 case
+                     when day_index < 21 then date '2025-12-14' + (day_index - 1)::integer
+                     when day_index = 21 then date '2026-01-05'
+                     else date '2026-01-05' + (day_index - 21)::integer
+                 end as trade_date,
+                 day_index,
+                 1::bigint as segment_id,
+                 daily_return,
+                 100::bigint as volume,
+                 1000::bigint as market_cap,
+                 ln(1 + daily_return) as log_return,
+                 sum(ln(1 + daily_return)) over (order by day_index) as cum_log_return,
+                 (100 * day_index)::bigint as cum_volume,
+                 day_index as cum_rows
+          from rates
+      - input: ref('mart_market_return')
+        format: sql
+        rows: |
+          with days as (select generate_series(1, 26)::bigint as day_index),
+          rates as (
+              select day_index,
+                     case
+                         when day_index = 21 then 0.02
+                         when day_index = 22 then 0.03
+                         when day_index between 23 and 26 then 0.01
+                         else 0.00
+                     end::double precision as market_return
+              from days
+          )
+          select date '2025-12-14' + (day_index - 1)::integer as trade_date,
+                 day_index,
+                 1::bigint as segment_id,
+                 market_return,
+                 1::bigint as stock_count,
+                 ln(1 + market_return) as log_market_return,
+                 sum(ln(1 + market_return)) over (order by day_index) as cum_log_market_return
+          from rates
+      - input: ref('mart_universe_kospi200')
+        format: sql
+        rows: |
+          select date '2025-11-28' as rebalance_base_date,
+                 date '2025-12-01' as effective_from,
+                 date '2026-12-31' as effective_to,
+                 '000001'::text as stock_code
+    expect:
+      format: sql
+      # 손계산: 토요일 접수의 day 0은 월요일(1/5), 기준가는 직전 금요일(1/2)이다.
+      # 종목 1일 = (1+0.10)*(1+0.20)-1 = 0.32.
+      # 종목 5일 = 1.10*1.20*1.05^4-1 = 0.6044682500000005.
+      # 시장 1일 = 1.02*1.03-1 = 0.0506.
+      # 시장 5일 = 1.02*1.03*1.01^4-1 = 0.09325857290600004.
+      # 초과수익률은 각각 종목 수익률-시장 수익률이고, 거래량은 모든 날 100이라
+      # day 0~1 평균과 직전 20일 평균의 비율이 1이다.
+      rows: |
+        select '20260103000001'::text as rcept_no,
+               date '2026-01-03' as rcept_date,
+               '00123456'::text as corp_code,
+               '테스트회사'::text as corp_name,
+               '000001'::text as stock_code,
+               '주요경영사항'::text as report_nm,
+               '주요경영사항'::text as report_base_nm,
+               'original'::text as disclosure_kind,
+               '주요경영사항'::text as disclosure_type,
+               'rule'::text as classification_method,
+               null::smallint as classification_confidence,
+               false as is_subsidiary_matter,
+               true as is_default_event,
+               true as in_universe,
+               date '2026-01-05' as event_date,
+               0.32000000000000006::double precision as ret_1d,
+               0.6044682500000005::double precision as ret_5d,
+               0.05059999999999998::double precision as market_ret_1d,
+               0.09325857290600004::double precision as market_ret_5d,
+               0.2694000000000001::double precision as abnormal_ret_1d,
+               0.5112096770940004::double precision as abnormal_ret_5d,
+               1.0::double precision as volume_ratio,
+               'complete'::text as return_status
+
+  - name: stg_dart__disclosure__correction_prefixes
+    model: stg_dart__disclosure
+    description: 보고서명 접두어 규칙과 처음 보는 접두어의 unknown 처리를 검증한다.
+    given:
+      - input: source('raw', 'dart_disclosure')
+        format: sql
+        rows: |
+          select '20260108000001'::text as rcept_no,
+                 date '2026-01-08' as target_date,
+                 'dart__2026-01-08__unit__try1'::text as batch_id,
+                 '{"rcept_dt":"20260108","corp_code":"00123456","corp_name":"테스트회사","stock_code":"000001","corp_cls":"Y","report_nm":"[기재정정] 사업보고서","flr_nm":"테스트인","rm":""}'::jsonb as payload,
+                 timestamptz '2026-01-09 01:00:00+00' as ingested_at
+          union all
+          select '20260108000002', date '2026-01-08', 'dart__2026-01-08__unit__try1',
+                 '{"rcept_dt":"20260108","corp_code":"00123457","corp_name":"테스트회사2","stock_code":"000002","corp_cls":"Y","report_nm":"[첨부정정] 사업보고서","flr_nm":"테스트인","rm":""}'::jsonb,
+                 timestamptz '2026-01-09 01:00:00+00'
+          union all
+          select '20260108000003', date '2026-01-08', 'dart__2026-01-08__unit__try1',
+                 '{"rcept_dt":"20260108","corp_code":"00123458","corp_name":"테스트회사3","stock_code":"000003","corp_cls":"Y","report_nm":"[첨부추가] 사업보고서","flr_nm":"테스트인","rm":""}'::jsonb,
+                 timestamptz '2026-01-09 01:00:00+00'
+          union all
+          select '20260108000004', date '2026-01-08', 'dart__2026-01-08__unit__try1',
+                 '{"rcept_dt":"20260108","corp_code":"00123459","corp_name":"테스트회사4","stock_code":"000004","corp_cls":"Y","report_nm":"[처음보는접두어] 사업보고서","flr_nm":"테스트인","rm":""}'::jsonb,
+                 timestamptz '2026-01-09 01:00:00+00'
+      - input: source('raw', 'ingestion_batch')
+        format: sql
+        rows: |
+          select date '2026-01-08' as target_date,
+                 'dart__2026-01-08__unit__try1'::text as batch_id,
+                 'dart_disclosure'::text as source,
+                 'success'::text as status,
+                 4::bigint as loaded_count,
+                 timestamptz '2026-01-09 01:01:00+00' as finished_at
+      - input: ref('dart_report_prefix')
+        format: sql
+        rows: |
+          select '기재정정'::text as report_prefix, 'amendment'::text as disclosure_kind, '내용 수정'::text as description
+          union all
+          select '첨부정정', 'attachment', '첨부 파일 수정'
+          union all
+          select '첨부추가', 'original', '원공시 자체'
+    expect:
+      format: sql
+      # 손계산: 접두어 표에 있는 세 값은 각각 amendment, attachment, original로
+      # 매핑하고, 표에 없는 [처음보는접두어]는 coalesce 결과가 unknown이다.
+      # 접두어를 제거한 report_base_nm은 네 행 모두 '사업보고서'다.
+      rows: |
+        select '20260108000001'::text as rcept_no,
+               date '2026-01-08' as rcept_date,
+               '00123456'::text as corp_code,
+               '테스트회사'::text as corp_name,
+               '000001'::text as stock_code,
+               'Y'::text as corp_cls,
+               '[기재정정] 사업보고서'::text as report_nm,
+               '기재정정'::text as report_prefix,
+               '사업보고서'::text as report_base_nm,
+               'amendment'::text as disclosure_kind,
+               '테스트인'::text as filer_name,
+               null::text as remark,
+               'dart__2026-01-08__unit__try1'::text as batch_id,
+               timestamptz '2026-01-09 01:00:00+00' as ingested_at
+        union all
+        select '20260108000002', date '2026-01-08', '00123457', '테스트회사2', '000002', 'Y',
+               '[첨부정정] 사업보고서', '첨부정정', '사업보고서', 'attachment', '테스트인', null,
+               'dart__2026-01-08__unit__try1', timestamptz '2026-01-09 01:00:00+00'
+        union all
+        select '20260108000003', date '2026-01-08', '00123458', '테스트회사3', '000003', 'Y',
+               '[첨부추가] 사업보고서', '첨부추가', '사업보고서', 'original', '테스트인', null,
+               'dart__2026-01-08__unit__try1', timestamptz '2026-01-09 01:00:00+00'
+        union all
+        select '20260108000004', date '2026-01-08', '00123459', '테스트회사4', '000004', 'Y',
+               '[처음보는접두어] 사업보고서', '처음보는접두어', '사업보고서', 'unknown', '테스트인', null,
+               'dart__2026-01-08__unit__try1', timestamptz '2026-01-09 01:00:00+00'
