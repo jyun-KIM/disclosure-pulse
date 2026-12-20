@@ -31,6 +31,7 @@ DART 공시와 국내 주식 시세를 수집해 위 질문에 답할 수 있는
 - **분석 대상은 KOSPI 200 근사**입니다. 공식 구성종목은 KRX 로그인이 필요해 자동화할 수 없어, 5·11월 마지막 거래일 시가총액 상위 200개 보통주로 근사합니다. 수집·계산은 KOSPI 전체에 하고 `in_universe`로 거릅니다.
 - **DART 공시에는 접수 시각이 없어** 공시 전 거래일 종가를 기준으로 1일(→ 다음 거래일 종가)·5일 수익률을 잽니다. 장중·장후 공시 반응을 모두 담는 대신 창이 하루 깁니다.
 - **시장 수익률은 KOSPI 지수 근사**(수집한 전 종목 시가총액 가중)입니다.
+- **초과 수익률에는 규모 효과가 섞여 있습니다.** 소형주·대형주 중 어느 쪽이 강했는지에 따라 방향이 바뀌므로(2년간 구간별로 반대), 공시 유형 비교는 중앙값과 유형 간 상대 차이로 봅니다.
 - 정의와 검증 결과: [docs/data-model.md](docs/data-model.md)
 
 ## 디렉터리 구조
@@ -101,7 +102,13 @@ docker compose ps
 
 - Mac·Docker가 꺼져 놓친 평일 실행은 다시 켜면 날짜별로 차례로 실행됩니다 (`catchup=True`).
 - 매 실행 끝에 "받았어야 할 날짜"에 성공한 수집이 있는지 점검합니다. 빠진 날이 있으면 `check_collection_gaps` 태스크가 실패하고 날짜 목록과 복구 명령이 알림으로 옵니다.
-- 앞에서 하나라도 실패하면 마지막 `fail_run_if_any_task_failed` 태스크가 실패해 DAG 실행이 실패로 표시됩니다.
+- 앞에서 하나라도 실패하면 마지막 `fail_run_if_any_task_failed` 태스크가 실패해 DAG 실행이 실패로 표시되고, 실패한 태스크 목록이 담긴 요약 알림이 1건 갑니다.
+
+### 재시도와 시간 제한
+
+- 재시도해도 소용없는 오류(인증키 없음·잘못된 키, DART 하루 한도 초과 등)는 재시도 없이 바로 실패하고 알림이 갑니다. 네트워크 오류·데이터 공개 지연은 소스별 간격으로 재시도합니다 (`ingestion/config/sources.yaml`).
+- 모든 태스크는 3시간이 지나면 중단됩니다 (`ingestion/config/monitoring.yaml`). 멈춘 실행 하나가 뒤의 실행을 모두 막지 않게 하려는 장치입니다.
+- 로컬 Mac이 절전 상태여도 실행이 이어지도록 Airflow 실행 API 토큰 수명을 6시간으로 늘려 두었습니다 (`docker-compose.yml`, 로컬 전용). 배경: [docs/incidents/2026-12-stage2-ops-review.md](docs/incidents/2026-12-stage2-ops-review.md)
 
 ### 수동 실행 (특정 날짜 수집)
 
@@ -131,7 +138,7 @@ docker compose exec airflow-scheduler airflow backfill create --dag-id daily_bat
 
 ### dbt 직접 실행
 
-DAG가 수집 뒤 자동으로 `dbt build`를 실행합니다. 따로 돌릴 때는 컨테이너 안에서:
+DAG가 수집 뒤 자동으로 `dbt build`를 실행합니다 (모델 + 데이터 검사 + 유닛 테스트). 유닛 테스트는 작은 가짜 입력과 손으로 계산한 기대값으로 계산식만 확인합니다 (`dbt/models/unit_tests.yml`). 따로 돌릴 때는 컨테이너 안에서:
 
 ```bash
 docker compose exec airflow-scheduler bash -c "cd dbt && /opt/dbt-venv/bin/dbt build --profiles-dir . --target-path /tmp/dbt/target --log-path /tmp/dbt/logs"
