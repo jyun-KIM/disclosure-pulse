@@ -13,11 +13,50 @@ DART 공시와 국내 주식 시세를 수집해 위 질문에 답할 수 있는
 
 ## 아키텍처
 
-<!-- TODO: 단계가 진행되면 다이어그램과 설계 이유를 채운다 -->
+```mermaid
+flowchart LR
+    subgraph src[외부 API]
+        DART[DART OpenAPI<br/>공시 목록]
+        KRX[공공데이터포털<br/>일별 시세]
+    end
+    subgraph af[Airflow daily_batch · 평일 14:00 KST]
+        COL[수집 태스크<br/>날짜별 매핑·재시도]
+        DBT[dbt build<br/>모델 + 테스트]
+        GAP[빈 날 점검]
+    end
+    subgraph wh[Postgres warehouse]
+        RAW[(raw<br/>JSONB 원본, append-only<br/>+ 수집 배치 기록)]
+        STG[(staging 뷰<br/>최신 성공 배치 선택·정제)]
+        MART[(mart<br/>유니버스 · 시장 수익률<br/>공시 후 주가 반응)]
+    end
+    DART --> COL
+    KRX --> COL
+    COL --> RAW --> STG --> MART
+    DBT -.-> STG
+    GAP -.-> RAW
+    af -. 최종 실패·빈 날 .-> SLACK[Slack 알림]
+```
+
+`daily_batch` 태스크 흐름:
 
 ```
-수집 → raw(원천 그대로) → staging(정제·중복 제거) → mart(분석용) → 대시보드·알림
+ensure_raw_tables ─┬─ plan_price_targets ── collect_daily_price[날짜별] ─┬─ dbt_build        (all_done)
+                   └─ plan_dart_targets ─── collect_dart_disclosure[날짜별] ┴─ check_collection_gaps (all_done)
+모든 태스크 ── fail_run_if_any_task_failed (one_failed → 실행 실패 표시 + 요약 알림 1건)
 ```
+
+### 설계 이유
+
+| 결정 | 이유 |
+|---|---|
+| raw는 받은 그대로 쌓고(append-only), 중복 제거는 staging에서 | 원본을 지우지 않아야 문제가 생겼을 때 원인을 추적할 수 있다. 재수집은 새 배치로 쌓이고, staging은 날짜별 "가장 최근에 성공했고 0건이 아닌 배치"만 고른다 |
+| 정확성은 DB 제약이 아니라 파이프라인과 dbt 테스트로 보장 | 이전할 BigQuery는 기본키를 강제하지 않는다. 같은 날짜를 다시 받아도 결과가 같은지(멱등성)는 백필 전후 값 비교(8,451건 중 변경 0)와 한 달 재실행 후 mart 해시 비교로 검증했다 |
+| 처리 날짜는 현재 시각이 아니라 실행 날짜 기준 | 재실행·백필해도 같은 대상을 받게 하려고. 시세는 D+1 영업일 13시 이후 공개라 대상은 "실행일의 직전 거래일" |
+| Airflow는 순서·재시도만, 수집 코드는 `ingestion/`, 변환은 dbt | 수집 로직을 Airflow 없이 pytest로 테스트하고, 무거운 계산은 DB에 맡긴다 |
+| 정정공시는 원공시와 잇지 않고 보고서명 접두어로 분류 | 보고서명 짝짓기는 실측 오연결 31%(563건 중 172건)라 기각 |
+| 실패는 조용히 넘기지 않음 | 한쪽 수집이 실패해도 성공한 쪽은 반영(`all_done`)하되, 감시 태스크가 실행을 실패로 남기고 알림을 보낸다. 빠진 날짜는 매일 점검한다 |
+
+자세한 정의와 검증 결과는 [docs/data-model.md](docs/data-model.md), 운영 중 겪은 장애와 해결은 [docs/incidents/](docs/incidents/)에 있습니다.
 
 | 구분 | 구성 | 상태 |
 |---|---|---|
