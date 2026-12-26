@@ -23,3 +23,5 @@ dbt/logs/
 .idea/
 .vscode/
 .DS_Store
+
+AGENTS.md

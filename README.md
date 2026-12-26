@@ -203,7 +203,3 @@ docker compose down -v   # DB 볼륨까지 삭제 (완전 초기화)
 - Airflow 내부 저장값은 항상 UTC입니다. UI 표시 시간대는 UI의 사용자 설정에서 바꿀 수 있습니다.
 - DAG의 `start_date`는 `pendulum.datetime(..., tz="Asia/Seoul")`처럼 시간대를 명시합니다. `pendulum.datetime`의 기본 시간대는 UTC라서, 생략하면 위 설정이 무시되고 cron이 UTC로 해석됩니다.
 - 처리 대상 날짜는 현재 시각이 아니라 Airflow 실행 날짜(logical date) 기준으로 정합니다 (재실행 시 결과가 같도록).
-
-## 진행 상황
-
-단계별 계획과 설계 결정은 [AGENTS.md](AGENTS.md)에서 관리합니다.
