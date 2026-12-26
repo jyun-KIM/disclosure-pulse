@@ -12,7 +12,7 @@ indexed as (
     select
         trade_date,
         row_number() over (order by trade_date)                 as day_index,
-        trade_date - lag(trade_date) over (order by trade_date) as gap_days
+        {{ dbt.datediff('lag(trade_date) over (order by trade_date)', 'trade_date', 'day') }} as gap_days
     from days
 )
 

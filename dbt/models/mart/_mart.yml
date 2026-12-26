@@ -1,6 +1,36 @@
 version: 2
 
 models:
+  - name: int_disclosure_day0
+    description: 접수일 1개 = 1행. 그날 또는 그 이후 첫 거래일(day 0)
+    columns:
+      - name: rcept_date
+        data_tests: [unique, not_null]
+      - name: trade_date
+        data_tests: [not_null]
+
+  - name: int_report_classification
+    description: 고유 보고서명 1개 = 1행. 어떤 공시 유형인지와 그렇게 정한 방법
+    columns:
+      - name: report_base_nm
+        data_tests: [unique, not_null]
+      - name: disclosure_type
+        data_tests: [not_null]
+      - name: classification_method
+        description: 정한 방법. 우선순위는 human(사람 검토) > rule > jev > unclassified
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [human, rule, jev, unclassified]
+      - name: review_reason
+        description: 검토 큐로 간 이유. 이미 정해졌거나 아직 Jev에 묻지 않았으면 null
+
+  - name: mart_classification_review_queue
+    description: 사람이 유형을 정해야 하는 보고서명. 결과는 seeds/disclosure_type_reviews.csv에 적는다
+    columns:
+      - name: report_base_nm
+        data_tests: [unique, not_null]
+
   - name: mart_market_return
     description: 시장 일간 수익률 (KOSPI 전 종목 시가총액 가중, 지수 근사)
     columns:
@@ -33,13 +63,18 @@ models:
       - name: rcept_no
         data_tests: [unique, not_null]
       - name: disclosure_type
-        description: 규칙표(seeds/disclosure_type_rules.csv)로 분류. 맞는 규칙이 없으면 '미분류'
+        description: 사람 검토 > 룰 > Jev 순으로 정한 유형. 정하지 못했으면 '미분류'
         data_tests: [not_null]
       - name: classification_method
         data_tests:
           - accepted_values:
               arguments:
-                values: [rule, unclassified]
+                values: [human, rule, jev, unclassified]
+      - name: classification_confidence
+        description: Jev가 고른 유형의 확률(%). classification_method가 jev일 때만 있고, 룰·사람·미분류는 null
+        data_tests:
+          - not_null:
+              config: {where: "classification_method = 'jev'"}
       - name: is_default_event
         description: 기본 분석 대상. 원공시이면서 '증권 발행 서류'·'계열사 거래(공정위)'처럼 분석 제외 유형이 아닌 것
       - name: in_universe
@@ -57,12 +92,47 @@ seeds:
     config:
       column_types:
         priority: integer
-        pattern: text
-        disclosure_type: text
+        pattern: "{{ 'string' if target.type == 'bigquery' else 'text' }}"
+        disclosure_type: "{{ 'string' if target.type == 'bigquery' else 'text' }}"
         is_analysis_target: boolean
-        description: text
+        description: "{{ 'string' if target.type == 'bigquery' else 'text' }}"
     columns:
       - name: priority
         data_tests: [unique, not_null]
       - name: pattern
+        data_tests: [not_null]
+      - name: disclosure_type
+        data_tests:
+          - relationships:
+              arguments:
+                to: ref('disclosure_types')
+                field: disclosure_type
+
+  - name: disclosure_type_reviews
+    description: 사람이 정한 유형. 룰과 Jev보다 우선한다. '해당 유형 없음'이라고 적으면 미분류로 두되 다시 묻지 않는다
+    config:
+      column_types:
+        report_base_nm: "{{ 'string' if target.type == 'bigquery' else 'text' }}"
+        disclosure_type: "{{ 'string' if target.type == 'bigquery' else 'text' }}"
+        reviewed_on: date
+        note: "{{ 'string' if target.type == 'bigquery' else 'text' }}"
+    columns:
+      - name: report_base_nm
+        data_tests: [unique, not_null]
+      - name: disclosure_type
+        data_tests:
+          - not_null
+          - relationships:
+              arguments:
+                to: ref('disclosure_types')
+                field: disclosure_type
+              config:
+                where: "disclosure_type <> '해당 유형 없음'"
+
+  - name: disclosure_types
+    description: 공시 유형 목록과 뜻. 라벨 기준서와 Jev의 선택지가 모두 이 표를 쓴다
+    columns:
+      - name: disclosure_type
+        data_tests: [unique, not_null]
+      - name: definition
         data_tests: [not_null]

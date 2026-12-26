@@ -36,6 +36,7 @@ DART_CFG = source_config("dart_disclosure")
 GAP_CFG = load_yaml("monitoring.yaml")["gap_check"]
 DDL_CFG = load_yaml("monitoring.yaml")["ddl"]
 TASK_CFG = load_yaml("monitoring.yaml")["task"]
+DBT_CFG = load_yaml("monitoring.yaml")["dbt"]
 DBT_PROJECT_DIR = "/opt/airflow/dbt"
 DBT_BIN = "/opt/dbt-venv/bin/dbt"  # Airflow와 분리된 dbt 전용 가상환경 (Dockerfile)
 # 실패 알림에 표시할 소스 이름 (태스크 ID → 소스). 없는 태스크는 '-'
@@ -45,7 +46,11 @@ SOURCE_BY_TASK = {
     "dbt_build": "dbt",
     "check_collection_gaps": "전체 (빈 날 점검)",
 }
-DBT_BUILD_CMD = f"{DBT_BIN} --no-use-colors build --profiles-dir . --target-path /tmp/dbt/target --log-path /tmp/dbt/logs"
+# 스트리밍 모델은 뺀다: 스트리밍을 켜지 않아 raw 테이블이 없거나 문제가 있어도 공시 분석은 계속되게
+DBT_BUILD_CMD = (
+    f"{DBT_BIN} --no-use-colors build --exclude tag:streaming"
+    " --profiles-dir . --target-path /tmp/dbt/target --log-path /tmp/dbt/logs"
+)
 
 
 def _warehouse_conn():
@@ -166,7 +171,13 @@ def daily_batch():
         key = os.environ.get(DART_CFG["api_key_env"], "")
         return _collect("dart_disclosure", target, lambda d: fetch_disclosures(d, DART_CFG, key), run_id, ti.try_number)
 
-    @task.bash(trigger_rule="all_done", cwd=DBT_PROJECT_DIR)
+    # 재시도: 절전에서 깨어난 직후 heartbeat timeout으로 죽는 일이 있었다
+    @task.bash(
+        trigger_rule="all_done",
+        cwd=DBT_PROJECT_DIR,
+        retries=int(DBT_CFG["retries"]),
+        retry_delay=dt.timedelta(minutes=int(DBT_CFG["retry_delay_minutes"])),
+    )
     def dbt_build(dag_run=None) -> str:
         # 백필 실행에서는 건너뛴다: 수백 개 날짜마다 mart 전체를 다시 만들 필요가 없고,
         # 백필이 끝난 뒤 한 번만 실행하면 결과가 같다 (dbt는 raw 전체에서 매번 다시 만듦).

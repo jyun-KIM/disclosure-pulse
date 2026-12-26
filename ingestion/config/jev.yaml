@@ -1,0 +1,25 @@
+# Jev(TypeSafe) 분류 설정. 인증키는 여기 두지 않는다 (.env의 TYPESAFE_API_KEY).
+url: https://api.typesafe.ai/v1/systemone
+api_key_env: TYPESAFE_API_KEY
+# 별칭(jev-latest)은 가리키는 버전이 바뀌어 같은 이름에 다른 답이 나올 수 있다 → 버전 고정
+model: jev-1.16.0
+question: disclosure_type
+instructions: >-
+  한국 상장회사가 전자공시시스템(DART)에 올린 공시의 제목이다. 이 공시가 알리는 내용에 가장 맞는 유형을 고른다.
+  괄호 안의 '자회사의 주요경영사항', '종속회사의주요경영사항', '자율공시', '공정공시', '안내공시'는
+  양식 꼬리표이므로 유형을 고르는 근거로 쓰지 않는다.
+none_option: 해당 유형 없음
+none_definition: 제목만으로 내용을 알 수 없거나, 다른 어떤 유형의 설명에도 맞지 않음
+
+timeout_seconds: 30
+# 문서가 "잠시 뒤 다시"라고 안내하는 것은 429(호출 한도)와 529(과부하)뿐이다. 연결 오류도 다시 시도한다
+max_attempts: 4
+backoff_seconds: 2
+max_requests_per_second: 5
+# 연달아 이만큼 실패하면 멈춘다 (설정이나 서비스 문제라 나머지도 실패한다)
+stop_after_failures: 3
+
+# 비용 안전장치. 가격은 할인 전 기준(2026-12-31까지는 절반)으로 넉넉하게 센다
+usd_per_million_input_tokens: 0.042
+max_total_usd: 1.0        # 지금까지 쓴 돈의 합계. 넘으면 호출하지 않는다
+max_calls_per_run: 300

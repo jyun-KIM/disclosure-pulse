@@ -1,6 +1,7 @@
-# 로컬 실행 환경: Airflow 3 (LocalExecutor) + Postgres 2개
+# 로컬 실행 환경: Airflow 3 (LocalExecutor) + Postgres 2개 + Kafka 1대
 #   - airflow-db   : Airflow 메타데이터 전용 (외부 포트 노출 안 함)
 #   - warehouse-db : 수집 데이터 적재용 raw/staging/mart (호스트 5433 포트로 노출)
+#   - kafka        : 실시간 체결 메시지 (호스트 29092 포트로 노출)
 # 공식 docker-compose(3.4.0)를 기반으로 Celery/Redis를 걷어내고 DB를 분리했다.
 # 실행 전 `cp .env.example .env` 후 값 채우기.
 
@@ -33,6 +34,10 @@ x-airflow-common:
     # dbt 접속 대상: 컨테이너 안에서는 서비스 이름·내부 포트 (.env의 WAREHOUSE_DB_PORT는 호스트용 5433)
     DBT_WAREHOUSE_HOST: warehouse-db
     DBT_WAREHOUSE_PORT: '5432'
+    # 스트리밍 점검 DAG가 쓰는 접속 정보 (streaming/common.py). 계정은 env_file의 .env에서 온다
+    WAREHOUSE_DB_HOST: warehouse-db
+    WAREHOUSE_DB_PORT: '5432'
+    KAFKA_BOOTSTRAP_SERVERS: kafka:9092
     # 실패 알림용 Slack 웹훅 Connection (DAG에선 conn_id="slack_alert"). 값은 .env의 SLACK_WEBHOOK_URL.
     # Connection에 넣으면 Airflow가 로그에서 웹훅 주소를 ***로 가린다. 비어 있으면 알림은 로그로만 남는다.
     AIRFLOW_CONN_SLACK_ALERT: '{"conn_type":"slackwebhook","password":"${SLACK_WEBHOOK_URL:-}"}'
@@ -40,6 +45,8 @@ x-airflow-common:
     - ./dags:/opt/airflow/dags
     - ./ingestion:/opt/airflow/ingestion
     - ./dbt:/opt/airflow/dbt
+    - ./streaming:/opt/airflow/streaming:ro  # 스트리밍 점검 코드 (프로듀서·컨슈머는 여기서 실행하지 않음)
+    - ./tools:/opt/airflow/tools:ro
     - ./logs:/opt/airflow/logs
   user: "${AIRFLOW_UID:-50000}:0"
   depends_on:
@@ -166,6 +173,138 @@ services:
       airflow-init:
         condition: service_completed_successfully
 
+  # 메시지 브로커 1대. ZooKeeper 없이 KRaft 모드로 브로커와 컨트롤러를 한 프로세스에서 실행.
+  kafka:
+    image: apache/kafka:4.3.2
+    environment:
+      # 볼륨의 데이터는 이 ID에 묶인다. 바꾸면 기존 볼륨으로 시작하지 못한다. (비밀값 아님)
+      CLUSTER_ID: disclosure-pulse-kafka
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      # 접속한 쪽이 돌려받는 주소가 달라야 해서 리스너를 나눈다: 컨테이너끼리는 kafka:9092, 호스트는 127.0.0.1:29092
+      # (localhost로 알려주면 클라이언트가 IPv6(::1)를 먼저 시도해 연결 오류 로그가 남는다)
+      KAFKA_LISTENERS: INTERNAL://:9092,HOST://:29092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,HOST://127.0.0.1:29092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,HOST:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      # 기본값(/tmp)은 컨테이너를 다시 만들면 사라지므로 볼륨 경로로 바꾼다
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      # 브로커가 1대라 내부 토픽도 복제본 1개 (기본값 3이면 컨슈머 그룹이 동작하지 않음)
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      # 토픽 이름 오타가 새 토픽(파티션 1개)으로 조용히 만들어지는 것을 막는다
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+      KAFKA_HEAP_OPTS: -Xms512m -Xmx512m
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    ports:
+      - "127.0.0.1:29092:29092"  # 인증이 없으므로 이 컴퓨터에서만 접속 허용
+    healthcheck:
+      test: ["CMD-SHELL", "KAFKA_HEAP_OPTS=-Xmx128m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:9092 > /dev/null 2>&1"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 40s
+      start_interval: 5s
+    restart: always
+
+  # 1회성: 토픽 생성·설정 적용 후 종료
+  kafka-init:
+    image: apache/kafka:4.3.2
+    entrypoint: ["/bin/bash", "/opt/streaming/create_topics.sh"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_HEAP_OPTS: -Xmx256m
+    volumes:
+      - ./streaming/kafka:/opt/streaming:ro
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  # 업비트 웹소켓 → Kafka. Airflow 밖에서 상시 실행. 연결 하나로 충분하므로 1대만 띄운다(2대면 모든 체결이 중복).
+  upbit-producer:
+    build:
+      context: .
+      dockerfile: streaming/Dockerfile
+    image: disclosure-pulse-streaming:local
+    command: ["python", "-m", "streaming.upbit_producer"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TZ: Asia/Seoul
+    # 1분마다 갱신되는 파일이 3분 넘게 그대로면 체결을 못 받고 있는 것
+    healthcheck:
+      test: ["CMD-SHELL", "[ -n \"$$(find /tmp/upbit_producer.heartbeat -mmin -3 2>/dev/null)\" ]"]
+      interval: 30s
+      timeout: 5s
+      retries: 1
+      start_period: 90s
+    # 종료 신호를 받고 남은 메시지를 보낼 시간 (flush_timeout_sec 20초 + 여유)
+    stop_grace_period: 30s
+    # 상시 실행이라 로그가 디스크를 계속 채우지 않게 제한
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    restart: always
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+
+  # Kafka → 적재용 DB(raw). 여러 대로 늘리면 파티션을 나눠 읽는다: --scale upbit-consumer=3 (최대 6)
+  upbit-consumer:
+    build:
+      context: .
+      dockerfile: streaming/Dockerfile
+    image: disclosure-pulse-streaming:local
+    command: ["python", "-m", "streaming.upbit_consumer"]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      WAREHOUSE_DB_HOST: warehouse-db
+      WAREHOUSE_DB_PORT: '5432'
+      WAREHOUSE_DB_USER: ${WAREHOUSE_DB_USER:?}
+      WAREHOUSE_DB_PASSWORD: ${WAREHOUSE_DB_PASSWORD:?}
+      WAREHOUSE_DB_NAME: ${WAREHOUSE_DB_NAME:?}
+      TZ: Asia/Seoul
+    # 1분마다 갱신되는 파일이 3분 넘게 그대로면 DB나 Kafka에 막혀 있는 것
+    healthcheck:
+      test: ["CMD-SHELL", "[ -n \"$$(find /tmp/upbit_consumer.heartbeat -mmin -3 2>/dev/null)\" ]"]
+      interval: 30s
+      timeout: 5s
+      retries: 1
+      start_period: 90s
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    restart: always
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      warehouse-db:
+        condition: service_healthy
+
+  # 저장·재생·점검 도구. `docker compose up`으로는 뜨지 않고, 필요할 때 `docker compose run --rm tools ...`로 실행
+  tools:
+    image: disclosure-pulse-streaming:local
+    profiles: [tools]
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      WAREHOUSE_DB_HOST: warehouse-db
+      WAREHOUSE_DB_PORT: '5432'
+      WAREHOUSE_DB_USER: ${WAREHOUSE_DB_USER:?}
+      WAREHOUSE_DB_PASSWORD: ${WAREHOUSE_DB_PASSWORD:?}
+      WAREHOUSE_DB_NAME: ${WAREHOUSE_DB_NAME:?}
+      TZ: Asia/Seoul
+    volumes:
+      - ./data:/app/data
+
 volumes:
   airflow-db-data:
   warehouse-db-data:
+  kafka-data:

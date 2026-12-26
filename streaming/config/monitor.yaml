@@ -1,0 +1,21 @@
+# 스트리밍 점검 설정 (Airflow DAG streaming_monitor / streaming_reconcile)
+
+# 이 시간 동안 지켜보며 새 메시지 수(처리량)와 밀린 건수를 잰다.
+# 시각이 아니라 "깨어 있는 90초"를 보는 이유: 절전에서 막 깨어나면 마지막 체결이 몇 시간 전이라
+# 시각만 보면 정상인데도 멈춘 것으로 오해한다. 재연결은 보통 몇 초, 길어도 30초 안에 끝난다.
+watch_seconds: 90
+# 지켜본 처음과 끝에 모두 이만큼 넘게 밀려 있으면 이상 (평소 초당 약 8건이므로 약 2분치)
+lag_threshold: 1000
+
+reconcile:
+  # 끝 시각은 지금보다 이만큼 앞 (아직 저장 중인 체결을 유실로 세지 않게)
+  settle_seconds: 120
+  # 한 번에 대조할 최대 시간. 오래 꺼져 있었다면 여러 번에 나눠 따라잡는다 (6시간 = 체결 약 13만 건, 메모리 약 150MB)
+  max_hours: 6
+  # 업비트가 제공하는 7일보다 조금 짧게
+  max_age_hours: 160
+
+# 점검·대조 기록을 받을 Kafka 토픽과 컨슈머 그룹
+trade_topic: upbit.trade
+event_topic: upbit.producer-event
+group: upbit-raw

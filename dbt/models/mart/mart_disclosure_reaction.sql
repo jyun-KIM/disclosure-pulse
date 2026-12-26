@@ -1,3 +1,8 @@
+{{ config(
+    partition_by={'field': 'event_date', 'data_type': 'date', 'granularity': 'month'},
+    cluster_by=['disclosure_type']
+) }}
+-- partition_by, cluster_by는 BigQuery에서만 쓰인다.
 -- 공시 1건 = 1행: 공시 유형과 공시 후 주가 반응.
 --
 -- 이벤트 날짜 (DART 목록에는 접수 시각이 없음)
@@ -31,7 +36,7 @@ calendar_bounds as (
 universe as (
     select
         e.rcept_no,
-        bool_or(u.stock_code is not null) as in_universe
+        {{ any_true('u.stock_code is not null') }} as in_universe
     from events as e
     join (
         select distinct rebalance_base_date, effective_from, effective_to
@@ -66,7 +71,7 @@ joined as (
         (s1.cum_volume - (s0.cum_volume - s0.volume)) / 2.0          as event_avg_volume,
         -- 거래량 기준: day -20 ~ -1
         sm1.cum_rows - smv.cum_rows + 1                               as baseline_days,
-        (sm1.cum_volume - (smv.cum_volume - smv.volume))::numeric / {{ volume_baseline_days }}
+        cast(sm1.cum_volume - (smv.cum_volume - smv.volume) as numeric) / {{ volume_baseline_days }}
                                                                       as baseline_avg_volume,
         exp(m1.cum_log_market_return - (m0.cum_log_market_return - m0.log_market_return)) - 1 as mkt_ret_1d,
         exp(m5.cum_log_market_return - (m0.cum_log_market_return - m0.log_market_return)) - 1 as mkt_ret_5d
@@ -117,7 +122,7 @@ select
     disclosure_kind,
     disclosure_type,
     classification_method,
-    null::smallint                                           as classification_confidence,  -- 5단계(Jev)에서 채움
+    classification_confidence,
     is_subsidiary_matter,
     is_default_event,
     in_universe,
@@ -131,7 +136,7 @@ select
     case
         when ok_1d and coalesce(cal_ok_baseline, false)
          and baseline_days = {{ volume_baseline_days }} and baseline_avg_volume > 0
-        then event_avg_volume / baseline_avg_volume
+        then cast(event_avg_volume / baseline_avg_volume as {{ dbt.type_float() }})  -- 두 DB의 타입을 같게
     end                                                      as volume_ratio,
     case
         when not has_price_data            then 'no_price'      -- 시세 수집 대상이 아닌 종목

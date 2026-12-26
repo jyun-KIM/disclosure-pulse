@@ -1,0 +1,18 @@
+# 500건이 모이거나 1초가 지나면 한 번에 저장
+batch_max_messages: 500
+batch_max_seconds: 1
+# DB 재연결 대기: 1, 2, 4 … 초로 늘리고 이 값에서 멈춤
+db_backoff_max_sec: 30
+report_interval_sec: 60
+
+# 이름 → 컨슈머 그룹, 토픽별 적재 테이블
+streams:
+  live:
+    group: upbit-raw
+    topics:
+      upbit.trade: raw.upbit_trade
+      upbit.producer-event: raw.upbit_producer_event
+  replay:
+    group: upbit-raw-replay
+    topics:
+      upbit.trade-replay: raw.upbit_trade_replay

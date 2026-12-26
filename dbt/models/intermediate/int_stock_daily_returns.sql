@@ -15,7 +15,7 @@ with base as (
         p.trade_date,
         t.day_index,
         t.segment_id,
-        p.price_change::double precision / nullif(p.close_price - p.price_change, 0) as daily_return,
+        cast(p.price_change as {{ dbt.type_float() }}) / nullif(p.close_price - p.price_change, 0) as daily_return,
         p.volume,
         p.market_cap
     from {{ ref('stg_krx__daily_price') }} as p
@@ -27,6 +27,6 @@ select
     ln(1 + daily_return)                                          as log_return,
     sum(ln(1 + daily_return)) over w                              as cum_log_return,
     sum(volume) over w                                            as cum_volume,
-    row_number() over w                                           as cum_rows
+    sum(1) over w                                                 as cum_rows  -- row_number()와 같다. BigQuery는 row_number에 범위가 있는 창을 못 쓴다
 from base
 window w as (partition by stock_code order by day_index rows between unbounded preceding and current row)

@@ -1,0 +1,39 @@
+websocket:
+  url: wss://api.upbit.com/websocket/v1
+  # 원화 마켓 중 최근 30일 일별 거래대금 "중앙값" 상위 10개로 고정 (2026-12-23 실측).
+  # 하루 거래대금은 급등 종목이 끼어들어 순위가 흔들리므로 중앙값을 썼다. 결과 비교를 위해 자동으로 바꾸지 않는다.
+  codes:
+    - KRW-BTC
+    - KRW-USDT
+    - KRW-XRP
+    - KRW-ETH
+    - KRW-SOL
+    - KRW-USDS
+    - KRW-NEAR
+    - KRW-O
+    - KRW-PIEVERSE
+    - KRW-ENA
+  open_timeout_sec: 10
+  # ping을 보내고 이 시간 안에 응답이 없으면 끊긴 것으로 본다. 업비트는 120초간 송수신이 없으면 연결을 끊는다.
+  ping_interval_sec: 20
+  ping_timeout_sec: 20
+  # ping 응답은 오는데 체결이 전혀 안 오는 경우 → 다시 연결
+  idle_timeout_sec: 60
+  # 연결은 유지됐는데 앞뒤 체결의 거래소 시각이 이만큼 벌어지면 그 사이를 빈 구간으로 기록한다
+  silence_sec: 30
+  # 연결 직후 종목마다 스냅샷이 1건씩 온다. 이 시간까지 안 온 종목은 코드 오류·상장폐지 의심
+  # (업비트는 없는 종목을 구독해도 오류를 주지 않음)
+  missing_code_after_sec: 10
+  # 재연결 대기: 1, 2, 4 … 초로 늘리고 이 값에서 멈춤
+  backoff_max_sec: 30
+
+kafka:
+  trade_topic: upbit.trade
+  event_topic: upbit.producer-event
+  # Kafka가 멈춘 동안 메모리에 쌓아 둘 한도 (둘 중 먼저 닿는 쪽). 넘으면 새 체결을 버리고 건수를 남긴다.
+  buffer_max_messages: 100000
+  buffer_max_kbytes: 65536
+  # 종료할 때 남은 메시지 전송을 기다리는 시간. docker compose의 stop_grace_period보다 짧아야 한다.
+  flush_timeout_sec: 20
+
+report_interval_sec: 60

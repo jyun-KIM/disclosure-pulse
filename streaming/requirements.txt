@@ -1,0 +1,5 @@
+# 스트리밍 컨테이너 전용. Airflow 이미지와 섞지 않는다.
+confluent-kafka==2.16.2
+websockets==17.4
+PyYAML==6.0.3
+psycopg[binary]==3.3.10

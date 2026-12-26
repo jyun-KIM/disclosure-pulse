@@ -24,4 +24,11 @@ dbt/logs/
 .vscode/
 .DS_Store
 
+# 저장한 체결 데이터 (재생 실험용, 커밋하지 않음)
+/data/
+
+# 개인 작업 메모 (로컬에만 둠)
 AGENTS.md
+
+# BigQuery 도구용 가상환경
+.venv-bq/

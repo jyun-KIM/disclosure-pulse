@@ -6,21 +6,21 @@ with selected as (
 
 typed as (
     select
-        to_date(payload ->> 'basDt', 'YYYYMMDD')                as trade_date,
-        payload ->> 'srtnCd'                                    as stock_code,  -- 문자 포함 가능 (예: 00088K)
-        payload ->> 'isinCd'                                    as isin_code,
-        trim(payload ->> 'itmsNm')                              as stock_name,
-        payload ->> 'mrktCtg'                                   as market,
-        nullif(payload ->> 'mkp', '')::bigint                   as open_price,
-        nullif(payload ->> 'hipr', '')::bigint                  as high_price,
-        nullif(payload ->> 'lopr', '')::bigint                  as low_price,
-        nullif(payload ->> 'clpr', '')::bigint                  as close_price,
-        nullif(payload ->> 'vs', '')::bigint                    as price_change,
-        nullif(payload ->> 'fltRt', '')::numeric                as change_rate_pct,
-        nullif(payload ->> 'trqu', '')::bigint                  as volume,
-        nullif(payload ->> 'trPrc', '')::bigint                 as trade_value,
-        nullif(payload ->> 'lstgStCnt', '')::bigint             as listed_shares,
-        nullif(payload ->> 'mrktTotAmt', '')::bigint            as market_cap,
+        {{ parse_yyyymmdd(json_text('payload', 'basDt')) }} as trade_date,
+        {{ json_text('payload', 'srtnCd') }} as stock_code,  -- 문자 포함 가능 (예: 00088K)
+        {{ json_text('payload', 'isinCd') }} as isin_code,
+        trim({{ json_text('payload', 'itmsNm') }}, ' ') as stock_name,
+        {{ json_text('payload', 'mrktCtg') }} as market,
+        cast(nullif({{ json_text('payload', 'mkp') }}, '') as bigint) as open_price,
+        cast(nullif({{ json_text('payload', 'hipr') }}, '') as bigint) as high_price,
+        cast(nullif({{ json_text('payload', 'lopr') }}, '') as bigint) as low_price,
+        cast(nullif({{ json_text('payload', 'clpr') }}, '') as bigint) as close_price,
+        cast(nullif({{ json_text('payload', 'vs') }}, '') as bigint) as price_change,
+        cast(nullif({{ json_text('payload', 'fltRt') }}, '') as numeric) as change_rate_pct,
+        cast(nullif({{ json_text('payload', 'trqu') }}, '') as bigint) as volume,
+        cast(nullif({{ json_text('payload', 'trPrc') }}, '') as bigint) as trade_value,
+        cast(nullif({{ json_text('payload', 'lstgStCnt') }}, '') as bigint) as listed_shares,
+        cast(nullif({{ json_text('payload', 'mrktTotAmt') }}, '') as bigint) as market_cap,
         batch_id,
         ingested_at
     from selected
@@ -34,9 +34,9 @@ select
     market,
     -- 거래가 없던 날(거래정지 등) API는 시가·고가·저가를 0으로 준다. 0은 가격이 아니므로 null.
     -- 종가는 직전 종가가 그대로 들어온다.
-    case when volume > 0 then open_price end   as open_price,
-    case when volume > 0 then high_price end   as high_price,
-    case when volume > 0 then low_price end    as low_price,
+    case when volume > 0 then open_price end as open_price,
+    case when volume > 0 then high_price end as high_price,
+    case when volume > 0 then low_price end as low_price,
     close_price,
     price_change,
     change_rate_pct,
@@ -44,7 +44,7 @@ select
     trade_value,
     listed_shares,
     market_cap,
-    volume > 0                                 as has_trades,
+    volume > 0 as has_trades,
     batch_id,
     ingested_at
 from typed

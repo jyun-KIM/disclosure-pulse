@@ -13,3 +13,16 @@ disclosure_pulse:
       dbname: "{{ env_var('WAREHOUSE_DB_NAME') }}"
       schema: staging
       threads: 4
+    # BigQuery에서 같은 모델을 돌릴 때: dbt build --target bigquery --exclude tag:streaming (README "BigQuery")
+    # 비밀값이 없다. gcloud auth application-default login으로 만든 로그인 정보를 쓴다
+    bigquery:
+      type: bigquery
+      method: oauth
+      project: "{{ env_var('BQ_PROJECT', 'disclosure-pulse') }}"
+      dataset: staging
+      location: asia-northeast3
+      threads: 4
+      priority: interactive
+      maximum_bytes_billed: 1073741824  # 쿼리 하나가 1GiB 넘게 읽으려 하면 실행하지 않고 실패 (무료 한도 보호)
+      job_execution_timeout_seconds: 300
+      job_retries: 1

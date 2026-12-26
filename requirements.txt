@@ -1,3 +1,4 @@
 # Airflow 컨테이너에 추가로 설치할 패키지.
 # Airflow 본체와 postgres/fab provider, requests, PyYAML은 공식 이미지에 이미 포함되어 있다.
 exchange_calendars==4.13.3   # KRX 거래일 달력 (XKRX)
+confluent-kafka==2.16.2       # 스트리밍 점검 DAG가 밀린 건수를 읽음 (streaming/requirements.txt와 같은 버전)

@@ -23,7 +23,7 @@ SLACK_CONN_ID = "slack_alert"
 KST = ZoneInfo("Asia/Seoul")
 MAX_ERROR_CHARS = 600
 # 메시지는 레포 밖(Slack)으로 나간다. 수집 코드가 이미 인증키를 가리지만, 혹시 섞여 들어온 경우를 한 번 더 가린다.
-SECRET_ENVS = ("DART_API_KEY", "DATA_GO_KR_SERVICE_KEY")
+SECRET_ENVS = ("DART_API_KEY", "DATA_GO_KR_SERVICE_KEY", "TYPESAFE_API_KEY")
 
 
 @dataclass(frozen=True)

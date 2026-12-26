@@ -52,6 +52,16 @@ models:
       - name: stock_code
         data_tests: [not_null]
 
+  - name: stg_jev__classification
+    description: Jev의 답. 보고서명마다 가장 최근의 성공한 답 1개
+    columns:
+      - name: report_base_nm
+        data_tests: [unique, not_null]
+      - name: jev_type
+        data_tests: [not_null]
+      - name: jev_probability
+        data_tests: [not_null]
+
 seeds:
   - name: dart_report_prefix
     description: DART 보고서명 접두어 → 공시 종류. 처음 보는 접두어는 여기 추가

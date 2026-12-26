@@ -1,0 +1,61 @@
+version: 2
+
+sources:
+  - name: upbit
+    schema: raw
+    description: 스트리밍 컨슈머가 적재하는 업비트 원본 (streaming/ddl 참고)
+    tables:
+      - name: upbit_trade
+        description: Kafka upbit.trade 메시지 1건 = 1행. 중복 포함
+      - name: upbit_producer_event
+        description: 프로듀서의 start / ready / gap / loss / stop 기록
+
+      - name: upbit_trade_backfill
+        description: 웹소켓으로 못 받아 업비트 REST로 채운 체결 (tools/reconcile_trades.py). 호가와 받은 시각이 없음
+
+models:
+  - name: stg_upbit__trade
+    description: 업비트 체결. (종목, 체결 번호)로 중복 제거, 유실은 REST로 채운 것을 합침
+    data_tests:
+      - unique_combination:
+          arguments:
+            columns: [code, sequential_id]
+    columns:
+      - name: code
+        data_tests: [not_null]
+      - name: sequential_id
+        data_tests: [not_null]
+      - name: traded_at
+        data_tests: [not_null]
+      - name: sent_at
+        description: 거래소가 메시지를 보낸 시각. REST로 채운 체결에는 없음
+        data_tests:
+          - not_null:
+              config:
+                where: "source = 'websocket'"
+      - name: source
+        description: websocket(실시간으로 받음) / rest(유실을 나중에 채움)
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [websocket, rest]
+      - name: price
+        data_tests: [not_null]
+      - name: volume
+        data_tests: [not_null]
+      - name: ask_bid
+        description: ASK(매도) / BID(매수)
+        data_tests:
+          - not_null
+          - accepted_values:
+              arguments:
+                values: [ASK, BID]
+
+  - name: stg_upbit__missing_window
+    description: 체결을 못 받았을 수 있는 구간, 거래소 시각 기준 (gap 연결 끊김 / loss 버퍼 초과 / restart 프로듀서 재시작)
+    columns:
+      - name: started_at
+        data_tests: [not_null]
+      - name: ended_at
+        data_tests: [not_null]

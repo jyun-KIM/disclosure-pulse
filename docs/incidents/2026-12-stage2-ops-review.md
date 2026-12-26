@@ -233,7 +233,7 @@ Airflow는 DAG 실행의 상태를 **말단(leaf) 태스크**로 정한다. 말�
 | append-only raw, 배치 선택, 빈 날 점검, catchup, 감시 태스크 | 데이터·상태 | ✅ 늦어질 뿐 결과는 맞다 |
 | `execution_timeout` (Airflow 3는 supervisor가 바깥에서 강제) | MONOTONIC | ✅ 절전 시간을 세지 않는다. 깨어 있는 시간 기준 |
 | 실행 API JWT 만료 | REALTIME | ⚠️ 한 번의 절전이 남은 유효 시간보다 길면 403 |
-| 스케줄러 하트비트 타임아웃 (`task_instance_heartbeat_timeout`, DB 시각 비교) | REALTIME | ⚠️ 같은 종류의 위험. 스케줄러도 같이 멈추므로 깨어난 직후 누가 먼저 도느냐의 경쟁 |
+| 스케줄러 하트비트 타임아웃 (`task_instance_heartbeat_timeout`, DB 시각 비교) | REALTIME | ⚠️ 같은 종류의 위험. 스케줄러도 같이 멈추므로 깨어난 직후 누가 먼저 도느냐의 경쟁. 실제로 12월에 dbt가 7회 실패해 재시도를 추가 |
 | `retry_delay` (다음 재시도 시각을 DB에 저장) | REALTIME | ⚠️ 절전 중에 지나가 깨자마자 재시도 → 기다리는 효과가 줄어듦 |
 | `DeadlineAlert` | REALTIME | ⚠️ 절전도 지연으로 센다 → 거의 매일 울림 |
 | 2-1 실패 알림 | 프로세스 콜백 | ⚠️ 프로세스가 죽으면 안 간다 |

@@ -6,8 +6,8 @@ with months as (
     -- 기준월의 마지막 거래일. 그 달 데이터가 끝까지 수집됐는지 보장하려고
     --  (1) 다음 달 이후 데이터가 있고 (2) 마지막 거래일이 월말 6일 이내인 달만 쓴다.
     select
-        date_trunc('month', trade_date)::date as base_month,
-        max(trade_date)                       as base_date
+        cast({{ dbt.date_trunc('month', 'trade_date') }} as date) as base_month,
+        max(trade_date) as base_date
     from {{ ref('int_trading_days') }}
     where extract(month from trade_date) in (5, 11)
     group by 1
@@ -16,19 +16,16 @@ with months as (
 complete_months as (
     select m.*
     from months as m
-    where m.base_date >= (m.base_month + interval '1 month' - interval '7 day')::date
-      and exists (
-          select 1 from {{ ref('int_trading_days') }} as t
-          where t.trade_date >= (m.base_month + interval '1 month')::date
-      )
+    where m.base_date >= {{ add_months('m.base_month', 1) }} - 7
+      and (select max(trade_date) from {{ ref('int_trading_days') }}) >= {{ add_months('m.base_month', 1) }}
 ),
 
 schedule as (
     -- 적용 시작: 다음 달(6·12월) 둘째 목요일의 다음 날. 적용 끝: 그다음 반기 시작 전날.
     select
         base_date,
-        {{ second_thursday_next_day("(base_month + interval '1 month')::date") }}  as effective_from,
-        {{ second_thursday_next_day("(base_month + interval '7 month')::date") }} - 1 as effective_to
+        {{ second_thursday_next_day(add_months('base_month', 1)) }} as effective_from,
+        {{ second_thursday_next_day(add_months('base_month', 7)) }} - 1 as effective_to
     from complete_months
 ),
 

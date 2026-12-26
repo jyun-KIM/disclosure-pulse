@@ -11,3 +11,5 @@ sources:
         description: 금융위원회_주식시세정보 getStockPriceInfo_V2 items.item[] 1건 = 1행
       - name: dart_disclosure
         description: DART list.json list[] 1건 = 1행 (last_reprt_at=N, 모든 버전)
+      - name: jev_classification
+        description: Jev에 물은 것 1번 = 1행. 보낸 내용, 받은 내용(선택지별 확률·토큰 수·모델 버전), 실패 이유

@@ -1,0 +1,6 @@
+# 노트북에서 BigQuery로 옮기고 비교할 때만 쓰는 가상환경(.venv-bq). Airflow 이미지에는 넣지 않는다.
+# dbt-core·dbt-postgres는 requirements-dbt.txt와 같은 버전이어야 두 DB의 결과를 비교할 수 있다.
+dbt-core==1.12.7
+dbt-postgres==1.11.0
+dbt-bigquery==1.12.5
+psycopg[binary]

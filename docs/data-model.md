@@ -10,6 +10,8 @@ mart     분석 질문에 맞춰 조합한 곳              ← dbt가 staging�
 
 DB를 셋으로 나누지 않고 스키마로 나눈 이유: Postgres는 DB 간 조인이 안 되고, BigQuery로 옮길 때 데이터셋 3개와 1:1로 대응된다.
 
+> 이 문서는 배치(공시·시세)를 다룬다. 실시간 체결 테이블은 [streaming.md](streaming.md) 참고.
+
 ## raw 설계 원칙
 
 | 결정 | 내용 | 이유 |
@@ -134,6 +136,7 @@ DART 목록에는 정정공시가 어떤 원공시를 고친 것인지 알려주
 |---|---|---|
 | `staging.stg_krx__daily_price` | (`stock_code`, `trade_date`) | 숫자·날짜 형 변환. 거래 없던 날(`volume = 0`) API가 0으로 주는 시가·고가·저가는 null, `has_trades` 칼럼 |
 | `staging.stg_dart__disclosure` | `rcept_no` | 보고서명 공백 정리, 접두어 분리(`report_prefix`, `report_base_nm`), `disclosure_kind`(위 정정공시 표), 접수일 날짜 변환 |
+| `staging.stg_jev__classification` | `report_base_nm` | Jev의 답 중 이름마다 가장 최근의 성공한 것. 이것만 **테이블**이다: 뷰로 두면 분류가 3초에서 125초로 느려진다 |
 | `staging.stg_krx__stock` | (`stock_code`, `first_trade_date`) | 시세에서 파생한 종목 마스터. (종목명·ISIN·시장)이 같았던 연속 구간별 1행, `is_latest` |
 | `staging.dart_report_prefix` (seed) | `report_prefix` | 접두어 → 공시 종류 표 (`dbt/seeds/dart_report_prefix.csv`) |
 
@@ -155,6 +158,9 @@ dbt 테스트: 키 유니크(조합 유니크는 `dbt/tests/generic/unique_combi
 |---|---|---|
 | `mart.int_trading_days` | `day_index` | 수집된 시세 날짜 = 거래일, 연속 번호, 수집 구간(segment) |
 | `mart.int_stock_daily_returns` | (`stock_code`, `day_index`) | 일간 수익률과 누적합(ln 수익률·거래량·행 수) |
+| `mart.int_report_classification` | `report_base_nm` | 고유 보고서명별 공시 유형과 정한 방법 |
+| `mart.mart_classification_review_queue` | `report_base_nm` | 사람이 유형을 정해야 하는 보고서명 (뷰) |
+| `mart.int_disclosure_day0` | `rcept_date` | 접수일별 첫 거래일(day 0). 아직 오지 않았으면 행이 없음 |
 | `mart.int_disclosure_events` | `rcept_no` | 공시 이벤트(첨부 정정 제외), 유형 분류, day 0 |
 
 처음엔 ephemeral(CTE)이었으나 2년치(공시 12만·시세 46만 행)에서 반응 mart가 10분 넘게 걸렸다. 원인은 실행 계획: staging 뷰의 "최근 배치 선택" 조인을 1행으로 추정해, 공시마다 전체 분류(공시 × 규칙 자기 조인)를 다시 계산하는 중첩 루프를 골랐다. (1) 분류·day 0을 공시별 lateral 조회로 바꾼 중간 테이블로 분리 (2) 창 수익률을 범위 조인 대신 누적합의 차이(두 날 등치 조인)로 계산 (3) 테이블 생성 직후 통계 수집 → **dbt build 전체 32초**.
@@ -177,7 +183,16 @@ dbt 테스트: 키 유니크(조합 유니크는 `dbt/tests/generic/unique_combi
 
 ### 공시 유형 분류 (`dbt/seeds/disclosure_type_rules.csv`)
 
-보고서명(정정 접두어 제외)을 정규식 규칙표와 우선순위 순으로 대조해, 처음 맞는 유형 하나를 붙인다. 맞는 규칙이 없으면 `미분류`(5단계에서 Jev로).
+보고서명(정정 접두어와 `(자회사의 주요경영사항)` 꼬리표 제외)을 정규식 규칙표와 우선순위 순으로 대조해, 처음 맞는 유형 하나를 붙인다. 맞는 규칙이 없으면 `미분류`.
+고유 보고서명 976개에서 한 번만 정하고(`mart.int_report_classification`) 공시에는 이름으로 붙인다. 유형 29개의 뜻은 `dbt/seeds/disclosure_types.csv`에 있다.
+
+정하는 순서는 **사람의 검토 > 룰 > Jev > 미분류**다. `classification_method`가 `human` / `rule` / `jev` / `unclassified`로 남는다.
+
+- **Jev**: 룰이 못 붙인 이름만 `disclosure_classification` DAG(평일 17:00)가 묻고 `raw.jev_classification`에 남긴다. 고른 유형의 확률이 `jev_min_probability`(`dbt_project.yml`) 이상일 때만 쓴다. 지금 값은 0.7이고, `null`로 바꾸면 Jev의 답을 쓰지 않는다. 확률(%)은 `classification_confidence`에 남는다(룰·사람은 null).
+- **검토 큐**: `mart.mart_classification_review_queue`. 확률이 낮거나(`low_probability`), 맞는 유형이 없다고 했거나(`no_matching_type`), 임계값을 아직 안 정한(`threshold_not_set`) 이름이 공시 건수와 함께 나온다.
+- **사람의 검토**: `dbt/seeds/disclosure_type_reviews.csv`에 `보고서명,유형,날짜,메모`를 한 줄 적는다. 다음 dbt build에서 반영되고 큐에서 사라진다. 룰이 틀린 이름을 바로잡을 때도 쓴다.
+- 정확도(라벨은 Claude 초안, 사람 확인 0개): 룰은 건수 기준 99.7%, 이름 기준 95.8%. Jev는 따로 남긴 평가 묶음에서 받아들인 38개가 모두 맞음(95% 구간 91~100%). 분류된 비율은 건수 기준 98.3%, 미분류 2,136건(2026-12-25).
+
 분석 제외 유형(`is_analysis_target = false`): 증권 발행 서류(파생결합증권 투자설명서 등, 9~10월 원공시의 31%), 계열사 거래(공정위), 지배구조·기업집단 정기보고.
 `is_default_event` = 원공시 + 분석 제외 유형 아님. 정정공시는 같은 유형이 붙지만 기본 분석에선 빠진다.
 
@@ -222,7 +237,23 @@ dbt 테스트: 키 유니크(조합 유니크는 `dbt/tests/generic/unique_combi
 | 양수 비율 | 48.3% | 46.5% |
 
 - 규모 효과의 방향이 기간마다 바뀌므로 고정된 보정값은 없다. 평균은 오른쪽 꼬리(큰 상승 몇 건) 때문에 양수, 중앙값은 음수다.
-- 결정: mart에 보정을 넣지 않는다. 유형별 비교는 **중앙값과 유형 간 상대 차이**로 보고, 평균을 쓸 때는 같은 기간의 전체 공시 평균과의 차이로 본다. 규모를 맞춘 비교 기준(시가총액 구간별 수익률)이나 실제 KOSPI 200 지수 비교는 분석 보완 후보로 남긴다 (AGENTS.md 결정 사항).
+- 결정: mart에 보정을 넣지 않는다. 유형별 비교는 **중앙값과 유형 간 상대 차이**로 보고, 평균을 쓸 때는 같은 기간의 전체 공시 평균과의 차이로 본다. 규모를 맞춘 비교 기준(시가총액 구간별 수익률)이나 실제 KOSPI 200 지수 비교는 분석 보완 후보로 남긴다.
+
+## BigQuery (6-1)
+
+같은 원본과 같은 dbt 모델로 BigQuery에도 staging과 mart를 만든다. 매일 도는 배치는 아직 Postgres를 쓴다.
+
+| 항목 | 내용 |
+|---|---|
+| 위치 | 프로젝트 `disclosure-pulse`, 서울(`asia-northeast3`). 데이터셋 `raw` / `staging` / `mart`, 모두 비공개 (KRX 시세 재배포 금지) |
+| 옮기는 것 | `raw.daily_price`, `raw.dart_disclosure`, `raw.jev_classification`, `raw.ingestion_batch`. 체결 데이터는 옮기지 않는다 |
+| 옮기는 방법 | `tools/bq_load.py`. 날짜별 (건수, 마지막 수집 시각)이 다른 날만 통째로 바꾼다. `ingestion_batch`는 마지막에 옮긴다 |
+| 원본 타입 | `payload`는 JSON 타입(필요한 항목만 읽음). `jev_classification.request`는 키 순서를 지키려고 글자 그대로 |
+| 파티션 | `daily_price`, `dart_disclosure`는 `target_date` 일 단위. `mart_disclosure_reaction`은 `event_date` 월 단위 + `disclosure_type` 클러스터링 |
+| 문법 차이 | `dbt/macros/cross_db.sql` 한 파일. 모델은 한 벌 |
+| 값 비교 | `tools/bq_compare.py`. 12개 모델에서 값이 다른 행 0, 소수 끝자리 차이 최대 2.8e-14 (2026-12-26) |
+
+수익률처럼 소수를 비교할 때는 허용 오차 1e-9를 쓴다. 더하는 순서와 로그 계산 방식이 DB마다 달라 마지막 자리까지 같을 수는 없다.
 
 ## 백필과 멱등성 (1-7)
 
