@@ -239,19 +239,21 @@ dbt 테스트: 키 유니크(조합 유니크는 `dbt/tests/generic/unique_combi
 - 규모 효과의 방향이 기간마다 바뀌므로 고정된 보정값은 없다. 평균은 오른쪽 꼬리(큰 상승 몇 건) 때문에 양수, 중앙값은 음수다.
 - 결정: mart에 보정을 넣지 않는다. 유형별 비교는 **중앙값과 유형 간 상대 차이**로 보고, 평균을 쓸 때는 같은 기간의 전체 공시 평균과의 차이로 본다. 규모를 맞춘 비교 기준(시가총액 구간별 수익률)이나 실제 KOSPI 200 지수 비교는 분석 보완 후보로 남긴다.
 
-## BigQuery (6-1)
+## BigQuery
 
-같은 원본과 같은 dbt 모델로 BigQuery에도 staging과 mart를 만든다. 매일 도는 배치는 아직 Postgres를 쓴다.
+같은 dbt 모델로 BigQuery에도 staging과 mart를 만든다. 로컬 배치는 Postgres에, 클라우드 배치(`cloud/daily_batch.py`)는 BigQuery에 쓴다.
 
 | 항목 | 내용 |
 |---|---|
 | 위치 | 프로젝트 `disclosure-pulse`, 서울(`asia-northeast3`). 데이터셋 `raw` / `staging` / `mart`, 모두 비공개 (KRX 시세 재배포 금지) |
 | 옮기는 것 | `raw.daily_price`, `raw.dart_disclosure`, `raw.jev_classification`, `raw.ingestion_batch`. 체결 데이터는 옮기지 않는다 |
-| 옮기는 방법 | `tools/bq_load.py`. 날짜별 (건수, 마지막 수집 시각)이 다른 날만 통째로 바꾼다. `ingestion_batch`는 마지막에 옮긴다 |
+| 쓰는 곳 | 테이블마다 하나로 정한다(`ingestion/bq_store.py`의 `owner`). 시세·공시·배치 기록은 클라우드 배치, Jev 응답은 노트북의 `tools/bq_load.py` |
+| 클라우드 배치의 적재 | 원본 행을 먼저, `ingestion_batch`의 성공 기록을 마지막에 넣는다. 사이에 죽으면 성공 기록 없는 행만 남고 staging은 그 행을 고르지 않는다. `running` 행은 만들지 않고 끝났을 때 한 번만 넣는다 |
+| 옮기는 방법 | `tools/bq_load.py --overwrite-cloud`. 처음 만들 때와 Postgres 기준으로 되돌릴 때만 쓴다. 날짜별 (건수, 마지막 수집 시각)이 다른 날만 통째로 바꾸고 `ingestion_batch`는 마지막에 옮긴다 |
 | 원본 타입 | `payload`는 JSON 타입(필요한 항목만 읽음). `jev_classification.request`는 키 순서를 지키려고 글자 그대로 |
 | 파티션 | `daily_price`, `dart_disclosure`는 `target_date` 일 단위. `mart_disclosure_reaction`은 `event_date` 월 단위 + `disclosure_type` 클러스터링 |
 | 문법 차이 | `dbt/macros/cross_db.sql` 한 파일. 모델은 한 벌 |
-| 값 비교 | `tools/bq_compare.py`. 12개 모델에서 값이 다른 행 0, 소수 끝자리 차이 최대 2.8e-14 (2026-12-26) |
+| 값 비교 | `tools/bq_compare.py`. 12개 모델에서 값이 다른 행 0, 소수 끝자리 차이 최대 2.8e-14 (2026-12-26). 두 배치가 따로 받으므로 `batch_id`와 `ingested_at`은 비교하지 않는다 |
 
 수익률처럼 소수를 비교할 때는 허용 오차 1e-9를 쓴다. 더하는 순서와 로그 계산 방식이 DB마다 달라 마지막 자리까지 같을 수는 없다.
 

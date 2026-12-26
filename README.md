@@ -62,6 +62,8 @@ ensure_raw_tables ─┬─ plan_price_targets ── collect_daily_price[날짜
 | 정정공시는 원공시와 잇지 않고 보고서명 접두어로 분류 | 보고서명 짝짓기는 실측 오연결 31%(563건 중 172건)라 기각 |
 | 공시 유형은 사람의 검토 > 룰 > Jev(분류 모델) 순으로 정함 | 룰로 되는 것은 룰로 끝내고, 못 하는 이름만 모델에 묻는다. 모델의 확률이 낮으면 검토 큐로 보낸다. 모델 호출은 별도 DAG라 실패해도 일 배치는 그대로 끝난다 |
 | dbt 모델은 한 벌로 두고 Postgres와 BigQuery의 문법 차이는 매크로 한 파일에 모음 | 계산 규칙이 두 곳에 있으면 언젠가 어긋난다. 옮긴 뒤에는 건수가 아니라 모든 칼럼의 값을 비교했다 |
+| 클라우드 배치는 Airflow 없이 Cloud Run Job으로 실행 | 노트북이 절전하거나 꺼지면 배치도 알림도 멈춘다. 하루 1분짜리 작업에 상시 서버는 과하다. 실행 경로가 둘이 되는 대신 날짜 계산·수집·판정·점검·dbt는 한 벌이고, 다른 것은 순서와 재시도를 부르는 코드뿐이다 |
+| 생존 감시는 클라우드 바깥에 둠 | 감시가 감시 대상과 함께 멈추면 안 된다. 배치가 신호를 보내지 않으면 Healthchecks.io가 알린다 |
 | 실패는 조용히 넘기지 않음 | 한쪽 수집이 실패해도 성공한 쪽은 반영(`all_done`)하되, 감시 태스크가 실행을 실패로 남기고 알림을 보낸다. 빠진 날짜는 매일 점검한다 |
 
 자세한 정의와 검증 결과는 [docs/data-model.md](docs/data-model.md), 운영 중 겪은 장애와 해결은 [docs/incidents/](docs/incidents/)에 있습니다.
@@ -72,7 +74,8 @@ ensure_raw_tables ─┬─ plan_price_targets ── collect_daily_price[날짜
 | 변환 | 수집 뒤 같은 DAG에서 `dbt build` (staging 뷰 + 테스트, mart 테이블) | staging ✅ / mart ✅ |
 | 분류 | 룰 → Jev → 검토 큐. DAG `disclosure_classification`이 룰이 못 붙인 보고서명만 평일 17:00에 묻는다 | ✅ 공시의 98.3% 분류(룰만으로는 96.0%), 비용 $0.02 미만. 정확도는 AI가 만든 라벨 초안 기준 |
 | 스트리밍 | 업비트 웹소켓 → Kafka → 컨슈머 | 수집 ✅ / 자동 점검·유실 채우기 ✅ / 장애·부하 실험 ✅ |
-| 웨어하우스 | 로컬 Postgres가 매일 도는 본체. 같은 dbt 모델을 BigQuery에서도 실행 | Postgres ✅ / BigQuery 이전·값 비교 ✅ (12개 모델에서 다른 값 0건, 손으로 실행) / 자동 실행은 아직 |
+| 웨어하우스 | 로컬 Postgres가 매일 도는 본체. 같은 dbt 모델을 BigQuery에서도 실행 | Postgres ✅ / BigQuery 이전·값 비교 ✅ (12개 모델에서 다른 값 0건) |
+| 클라우드 배치 | Cloud Run Job이 같은 수집 코드와 dbt 모델을 Airflow 없이 실행해 BigQuery에 저장. 외부 감시는 Healthchecks.io | 코드·배포 ✅ / 저장된 원본으로 검증 ✅ / 실제 API 수집과 예약 실행은 아직 |
 
 ## 분석 범위와 한계
 
@@ -91,14 +94,15 @@ dags/            Airflow DAG (오케스트레이션만 담당)
 ingestion/       외부 API 수집 코드 (Airflow 비의존)
   config/        API 한도·재시도, 휴장일 예외, Airflow pool 설정
   ddl/           raw 테이블 정의 (DAG가 매 실행 시 반복 적용)
+cloud/           Cloud Run에서 도는 일 배치 (Airflow 없이 ingestion·dbt를 순서대로 실행)
 dbt/             staging / mart 변환 모델과 테스트 (Airflow 이미지 안 전용 가상환경에서 실행)
 streaming/       Kafka 프로듀서·컨슈머 (Airflow와 분리된 전용 이미지로 상시 실행)
   config/        수집 종목, 재연결·버퍼 설정
   kafka/         토픽 정의 (compose 실행 때마다 적용)
 tools/           체결 저장·재생(replay)·REST 대조·부하 측정·원본 정리,
                  BigQuery 적재·비교·사용량 확인(bq_*.py)
-scripts/         프로듀서 무중단 배포, 부하 측정 실행
-tests/           ingestion·streaming·tools 단위 테스트
+scripts/         프로듀서 무중단 배포, 부하 측정 실행, 클라우드 배치 배포
+tests/           ingestion·cloud·streaming·tools 단위 테스트
 docs/            데이터 모델(data-model.md), 스트리밍(streaming.md), 장애·부하 실험 보고서(incidents/)
 ```
 
@@ -226,7 +230,7 @@ set -a; source .env; set +a
 ```
 
 ```bash
-.venv-bq/bin/python -m tools.bq_load
+.venv-bq/bin/python -m tools.bq_load --overwrite-cloud
 ```
 
 ```bash
@@ -241,9 +245,48 @@ set -a; source .env; set +a
 .venv-bq/bin/python -m tools.bq_usage
 ```
 
-- `bq_load`는 달라진 날짜만 바꿉니다. 여러 번 실행해도 결과가 같습니다. `--check`를 붙이면 옮기지 않고 비교만 합니다.
+- `bq_load --overwrite-cloud`는 달라진 날짜를 Postgres의 내용으로 바꿉니다. 처음 만들 때와 되돌릴 때만 씁니다. **클라우드 배치가 돌기 시작한 뒤에는 클라우드가 받은 날짜를 덮어씁니다.** 옵션 없이 실행하면 Jev 응답만 옮깁니다. `--check`는 비교만 합니다.
 - `bq_compare`는 양쪽 raw의 시점이 같고 양쪽에서 dbt를 실행한 뒤에 뜻이 있습니다.
 - 쿼리 하나가 1GiB 넘게 읽으려 하면 실패합니다. 전체 빌드 한 번은 과금 기준 1.54GiB로, 무료 한도(월 1TiB)의 0.2%입니다.
+
+### 클라우드 일 배치 (선택)
+
+Cloud Run Job `daily-batch`가 평일 14:00에 수집 → BigQuery → `dbt build` → 빈 날 점검을 실행합니다. 로컬 Airflow 배치와 따로 돌고, 서로의 DB에 쓰지 않습니다.
+
+**키 등록** (값이 화면에 나오지 않습니다)
+
+```bash
+.venv-bq/bin/dotenv -f .env get DART_API_KEY | tr -d '\n' | gcloud secrets versions add dart-api-key --project disclosure-pulse --data-file=-
+```
+
+```bash
+.venv-bq/bin/dotenv -f .env get DATA_GO_KR_SERVICE_KEY | tr -d '\n' | gcloud secrets versions add data-go-kr-service-key --project disclosure-pulse --data-file=-
+```
+
+```bash
+.venv-bq/bin/dotenv -f .env get SLACK_WEBHOOK_URL | tr -d '\n' | gcloud secrets versions add slack-webhook-url --project disclosure-pulse --data-file=-
+```
+
+Healthchecks.io에서 체크를 만들고(Cron `0 14 * * 1-5`, 시간대 `Asia/Seoul`, Grace 4시간) 신호 주소를 넣습니다. 붙여 넣은 글자는 보이지 않습니다.
+
+```bash
+read -rs "url?신호 주소: " && printf %s "$url" | gcloud secrets versions add healthchecks-ping-url --project disclosure-pulse --data-file=-; unset url
+```
+
+**배포와 실행**
+
+```bash
+scripts/deploy_batch.sh
+```
+
+```bash
+gcloud run jobs execute daily-batch --project disclosure-pulse --region asia-northeast3 --args=--target-date,2026-12-23 --wait
+```
+
+- 날짜를 지정하면 그 날만 다시 받고 생존 신호는 보내지 않습니다. 같은 날짜를 여러 번 받아도 결과가 같습니다.
+- 재시도 간격과 횟수는 로컬과 같은 설정(`ingestion/config/sources.yaml`)을 씁니다. 실패하면 Slack과 Healthchecks.io의 `/fail`로 알립니다.
+- 이미지에는 코드만 들어갑니다. 저장소는 비공개이고, 하루 지난 이미지는 최근 1개만 남기고 지웁니다 (`cloud/image-cleanup-policy.json`).
+- 새 보고서명을 Jev에 묻는 일은 로컬에서만 합니다. 답을 BigQuery에 옮기려면 `python -m tools.bq_load`를 실행합니다.
 
 ### 단위 테스트
 
