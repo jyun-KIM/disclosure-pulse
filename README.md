@@ -75,7 +75,7 @@ ensure_raw_tables ─┬─ plan_price_targets ── collect_daily_price[날짜
 | 분류 | 룰 → Jev → 검토 큐. DAG `disclosure_classification`이 룰이 못 붙인 보고서명만 평일 17:00에 묻는다 | ✅ 공시의 98.3% 분류(룰만으로는 96.0%), 비용 $0.02 미만. 정확도는 AI가 만든 라벨 초안 기준 |
 | 스트리밍 | 업비트 웹소켓 → Kafka → 컨슈머 | 수집 ✅ / 자동 점검·유실 채우기 ✅ / 장애·부하 실험 ✅ |
 | 웨어하우스 | 로컬 Postgres가 매일 도는 본체. 같은 dbt 모델을 BigQuery에서도 실행 | Postgres ✅ / BigQuery 이전·값 비교 ✅ (12개 모델에서 다른 값 0건) |
-| 클라우드 배치 | Cloud Run Job이 같은 수집 코드와 dbt 모델을 Airflow 없이 실행해 BigQuery에 저장. 외부 감시는 Healthchecks.io | 실제 API 수집 ✅ / 값 비교 ✅ / 실패 알림·생존 신호 전송 ✅ / 예약 실행은 아직 |
+| 클라우드 배치 | Cloud Run Job이 같은 수집 코드와 dbt 모델을 Airflow 없이 실행해 BigQuery에 저장. 외부 감시는 Healthchecks.io | 실제 API 수집 ✅ / 값 비교 ✅ / 실패 알림·생존 신호 전송 ✅ / 평일 14:00 예약 켬 ✅ (휴장일 시험 실행 성공, 첫 평일 실행은 2026-12-28) |
 
 ## 분석 범위와 한계
 
