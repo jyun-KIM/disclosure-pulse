@@ -1,8 +1,13 @@
 """Postgres raw를 BigQuery raw로 옮긴다. 몇 번을 다시 실행해도 결과가 같다.
 
-    .venv-bq/bin/python -m tools.bq_load              # 달라진 날짜만
-    .venv-bq/bin/python -m tools.bq_load --full       # 전부 다시
-    .venv-bq/bin/python -m tools.bq_load --check      # 옮기지 않고 비교만
+    .venv-bq/bin/python -m tools.bq_load                    # 로컬이 주인인 테이블(Jev 응답)만
+    .venv-bq/bin/python -m tools.bq_load --overwrite-cloud  # 시세·공시·배치 기록까지 Postgres의 내용으로 덮어쓴다
+    .venv-bq/bin/python -m tools.bq_load --overwrite-cloud --full   # 달라진 날짜만이 아니라 전부 다시
+    .venv-bq/bin/python -m tools.bq_load --check            # 옮기지 않고 비교만
+
+BigQuery의 시세·공시·배치 기록은 매일 도는 Cloud Run 배치가 주인이다(ingestion/bq_store.py의 owner).
+여기서 옮기면 클라우드가 받은 날짜가 Postgres의 내용으로 바뀌므로, 따로 말하지 않으면 건드리지 않는다.
+처음 만들 때와 클라우드 데이터를 버리고 되돌릴 때만 --overwrite-cloud를 쓴다.
 
 다시 실행해도 같은 이유
   - 행을 덧붙이지 않고 **통째로 바꾼다**(WRITE_TRUNCATE). 큰 테이블은 날짜 파티션 하나씩, 작은 테이블은 전체를.
@@ -24,51 +29,15 @@ import datetime as dt
 import gzip
 import os
 import tempfile
-from dataclasses import dataclass
 from typing import Any, Callable
 
-PROJECT = os.environ.get("BQ_PROJECT", "disclosure-pulse")
-LOCATION = "asia-northeast3"  # 서울. 데이터셋을 만든 뒤에는 바꿀 수 없다
+from ingestion.bq_store import LOCATION, PROJECT, TABLES, Table, bq_client
+
 DATASETS = ("raw", "staging", "mart")
-MAX_BYTES_BILLED = 1024**3  # 쿼리 하나가 1GiB 넘게 읽으려 하면 실행되지 않고 실패한다
 # 다른 날짜가 이보다 많으면 날짜별로 나누지 않고 테이블 전체를 한 번에 바꾼다 (날짜 하나 = 적재 작업 하나)
 MAX_PARTITION_LOADS = 30
 NULL_MARKER = r"\N"  # 빈 문자열과 null을 구분한다
 
-
-@dataclass(frozen=True)
-class Table:
-    name: str
-    columns: tuple[tuple[str, str], ...]  # (이름, BigQuery 타입). Postgres 칼럼 이름과 같다
-    partition: str | None = None
-
-    @property
-    def id(self) -> str:
-        return f"{PROJECT}.raw.{self.name}"
-
-
-# 순서가 곧 옮기는 순서다. ingestion_batch가 마지막이어야 한다.
-TABLES = (
-    Table("daily_price", (
-        ("batch_id", "STRING"), ("target_date", "DATE"), ("payload", "JSON"), ("request_params", "JSON"),
-        ("ingested_at", "TIMESTAMP"), ("srtn_cd", "STRING"), ("bas_dt", "STRING"),
-    ), partition="target_date"),
-    Table("dart_disclosure", (
-        ("batch_id", "STRING"), ("target_date", "DATE"), ("payload", "JSON"), ("request_params", "JSON"),
-        ("ingested_at", "TIMESTAMP"), ("rcept_no", "STRING"),
-    ), partition="target_date"),
-    Table("jev_classification", (
-        ("call_id", "INT64"), ("report_base_nm", "STRING"), ("request_hash", "STRING"), ("option_order", "STRING"),
-        # 보낸 내용은 글자 그대로 남겨야 해서(선택지 순서) JSON이 아니라 STRING. JSON 타입은 키 순서를 보장하지 않는다
-        ("status", "STRING"), ("request", "STRING"), ("response", "JSON"), ("http_status", "INT64"),
-        ("error_message", "STRING"), ("latency_ms", "INT64"), ("called_at", "TIMESTAMP"),
-    )),
-    Table("ingestion_batch", (
-        ("batch_id", "STRING"), ("source", "STRING"), ("target_date", "DATE"), ("status", "STRING"),
-        ("api_total_count", "INT64"), ("loaded_count", "INT64"), ("started_at", "TIMESTAMP"),
-        ("finished_at", "TIMESTAMP"), ("error_message", "STRING"),
-    )),
-)
 
 Fingerprint = dict[dt.date, tuple[int, dt.datetime]]
 
@@ -151,15 +120,27 @@ def replace(client: Any, conn: Any, table: Table, day: dt.date | None) -> int:
     return job.output_rows
 
 
-def sync(client: Any, conn: Any, full: bool = False, check: bool = False, log: Callable[[str], None] = print) -> bool:
+def tables_to_sync(check: bool, overwrite_cloud: bool) -> list[Table]:
+    """클라우드가 주인인 테이블은 비교하거나, 덮어쓰겠다고 분명히 말했을 때만 다룬다."""
+    return [t for t in TABLES if check or overwrite_cloud or t.owner == "local"]
+
+
+def sync(
+    client: Any, conn: Any, full: bool = False, check: bool = False, overwrite_cloud: bool = False,
+    log: Callable[[str], None] = print,
+) -> bool:
     """옮기고 나서 두 쪽이 같은지 다시 확인한다. 같으면 True."""
     same = True
+    tables = tables_to_sync(check, overwrite_cloud)
+    skipped = [t.name for t in TABLES if t not in tables]
+    if skipped:
+        log(f"건너뜀(Cloud Run 배치가 주인): {', '.join(skipped)}")
     if not check:
         ensure_datasets(client)
     with conn.transaction():
         conn.execute("set transaction isolation level repeatable read, read only")
         conn.execute("set local timezone = 'UTC'")
-        for table in TABLES:
+        for table in tables:
             if not check:
                 ensure_table(client, table)
             expected = conn.execute(f"select count(*) from raw.{table.name}").fetchone()[0]
@@ -190,15 +171,6 @@ def sync(client: Any, conn: Any, full: bool = False, check: bool = False, log: C
     return same
 
 
-def bq_client() -> Any:
-    from google.cloud import bigquery
-
-    return bigquery.Client(
-        project=PROJECT, location=LOCATION,
-        default_query_job_config=bigquery.QueryJobConfig(maximum_bytes_billed=MAX_BYTES_BILLED),
-    )
-
-
 def pg_connect() -> Any:
     import psycopg
 
@@ -213,10 +185,12 @@ def pg_connect() -> Any:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Postgres raw → BigQuery raw")
     parser.add_argument("--full", action="store_true", help="달라진 날짜만이 아니라 전부 다시 옮긴다")
+    parser.add_argument("--overwrite-cloud", action="store_true",
+                        help="Cloud Run 배치가 주인인 테이블까지 Postgres의 내용으로 덮어쓴다")
     parser.add_argument("--check", action="store_true", help="옮기지 않고 비교만 한다")
     args = parser.parse_args()
     with pg_connect() as conn:
-        if not sync(bq_client(), conn, full=args.full, check=args.check):
+        if not sync(bq_client(), conn, full=args.full, check=args.check, overwrite_cloud=args.overwrite_cloud):
             raise SystemExit("Postgres와 BigQuery가 다릅니다")
 
 

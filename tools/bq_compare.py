@@ -6,7 +6,8 @@
 - 소수(수익률 등)는 두 가지로 센다: 비트까지 같지 않은 것, 허용 오차(TOLERANCE)보다 크게 다른 것.
   더하는 순서와 ln·exp 구현이 DB마다 달라 마지막 자리는 다를 수 있다. 허용 오차를 넘는 것만 불일치로 본다.
 - 하나라도 불일치하면 종료 코드 1.
-- raw의 시점이 같아야 뜻이 있다. 먼저 `python -m tools.bq_load`와 두 쪽의 dbt build를 실행한다.
+- 두 쪽이 같은 날짜까지 수집하고 dbt build를 마친 뒤에 뜻이 있다.
+- 두 배치가 따로 받으므로 받은 시각과 배치 번호(PROVENANCE)는 비교하지 않는다.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ import pandas as pd
 
 from tools.bq_load import PROJECT, bq_client, pg_connect
 
+# 언제 어느 배치로 받았는지. 두 배치가 따로 수집하므로 다른 것이 정상이라 비교에서 뺀다
+PROVENANCE = {"batch_id", "ingested_at"}
 TOLERANCE = 1e-9  # 수익률 0.0000001%p. 공시 반응을 해석할 때 의미 있는 크기보다 훨씬 작다
 
 KEYS = {
@@ -62,7 +65,7 @@ def compare(table: str, keys: list[str], pg: pd.DataFrame, bq: pd.DataFrame) -> 
     only = (len(left) - len(common), len(right) - len(common))
     left, right = left.loc[common], right.loc[common]
     different, inexact = {}, {}
-    for column in left.columns:
+    for column in left.columns.difference(PROVENANCE, sort=False):
         a, b = left[column], right[column]
         null_differs = a.isna() != b.isna()
         both = a.notna() & b.notna()

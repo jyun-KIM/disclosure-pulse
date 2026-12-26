@@ -21,3 +21,8 @@ task:
 dbt:
   retries: 3
   retry_delay_minutes: 10
+
+# 클라우드 일 배치(cloud/daily_batch.py). 절전이 없어 dbt 재시도는 일시적인 BigQuery 오류에만 대비한다.
+cloud:
+  dbt_retries: 1
+  dbt_retry_delay_minutes: 1

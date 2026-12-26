@@ -59,7 +59,18 @@ def find_gaps(
     return gaps
 
 
-def describe_gaps(gaps: Mapping[str, list[dt.date]], start: dt.date, run_date: dt.date, max_listed: int = 10) -> str:
+def airflow_recovery(first: dt.date) -> str:
+    return (
+        "복구: 날짜마다 수동 실행 "
+        f"airflow dags trigger daily_batch -c '{{\"target_date\":\"{first.isoformat()}\"}}' "
+        "(많으면 해당 실행일 범위를 airflow backfill create --reprocess-behavior failed)"
+    )
+
+
+def describe_gaps(
+    gaps: Mapping[str, list[dt.date]], start: dt.date, run_date: dt.date, max_listed: int = 10,
+    recovery: Callable[[dt.date], str] = airflow_recovery,
+) -> str:
     cutoff = due_cutoff(run_date)
     lines = [f"빈 날 발견 (점검 범위 {start} ~ {cutoff - dt.timedelta(days=1)}, 실행일 {run_date})"]
     for source, days in gaps.items():
@@ -67,11 +78,7 @@ def describe_gaps(gaps: Mapping[str, list[dt.date]], start: dt.date, run_date: d
         more = f" 외 {len(days) - max_listed}일" if len(days) > max_listed else ""
         lines.append(f"- {source} {len(days)}일: {listed}{more}")
     first = min(d for days in gaps.values() for d in days)
-    lines.append(
-        "복구: 날짜마다 수동 실행 "
-        f"airflow dags trigger daily_batch -c '{{\"target_date\":\"{first.isoformat()}\"}}' "
-        "(많으면 해당 실행일 범위를 airflow backfill create --reprocess-behavior failed)"
-    )
+    lines.append(recovery(first))
     return "\n".join(lines)
 
 
@@ -90,9 +97,16 @@ def load_succeeded(conn, start: dt.date) -> dict[str, set[dt.date]]:
     return out
 
 
-def check_gaps(conn, start: dt.date, run_date: dt.date, max_listed: int = 10) -> int:
-    """빈 날이 있으면 CollectionGapError. 없으면 점검한 날짜 수(시세 기준)를 돌려준다."""
-    gaps = find_gaps(load_succeeded(conn, start), start, run_date)
+def check_gaps(
+    conn, start: dt.date, run_date: dt.date, max_listed: int = 10,
+    load: Callable[..., dict[str, set[dt.date]]] | None = None,
+    recovery: Callable[[dt.date], str] = airflow_recovery,
+) -> int:
+    """빈 날이 있으면 CollectionGapError. 없으면 점검한 날짜 수(시세 기준)를 돌려준다.
+
+    load: 성공한 배치를 읽는 함수. 기본은 Postgres, 클라우드는 ingestion.bq_store.load_succeeded.
+    """
+    gaps = find_gaps((load or load_succeeded)(conn, start), start, run_date)
     if gaps:
-        raise CollectionGapError(describe_gaps(gaps, start, run_date, max_listed))
+        raise CollectionGapError(describe_gaps(gaps, start, run_date, max_listed, recovery))
     return len(expected_dates("daily_price", start, due_cutoff(run_date)))

@@ -1,6 +1,6 @@
 import datetime as dt
 
-from tools.bq_load import TABLES, changed_dates, copy_sql, load_plan
+from tools.bq_load import TABLES, changed_dates, copy_sql, load_plan, tables_to_sync
 
 D1, D2, D3 = dt.date(2026, 12, 21), dt.date(2026, 12, 22), dt.date(2026, 12, 23)
 AT = dt.datetime(2026, 12, 24, 5, tzinfo=dt.timezone.utc)
@@ -38,3 +38,10 @@ def test_copy_sql_selects_one_partition():
     assert "where target_date = date '2026-12-21'" in copy_sql(table, D1)
     assert "where" not in copy_sql(table, None)
     assert r"null '\N'" in copy_sql(table, None)
+
+
+def test_cloud_owned_tables_are_not_overwritten_by_default():
+    # 클라우드 배치가 받은 시세·공시를 노트북이 지우면 안 된다
+    assert [t.name for t in tables_to_sync(check=False, overwrite_cloud=False)] == ["jev_classification"]
+    assert tables_to_sync(check=False, overwrite_cloud=True) == list(TABLES)
+    assert tables_to_sync(check=True, overwrite_cloud=False) == list(TABLES)

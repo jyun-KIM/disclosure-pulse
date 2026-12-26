@@ -14,9 +14,9 @@ from __future__ import annotations
 
 import datetime as dt
 from dataclasses import dataclass
-from typing import Callable
+from typing import Any, Callable
 
-from ingestion.loader import complete_batch, fail_batch, start_batch
+from ingestion import loader
 from ingestion.sources.base import FetchResult
 
 
@@ -56,8 +56,10 @@ def run_collection(
     target_date: dt.date,
     expected_trading: bool,
     fetch: Callable[[dt.date], FetchResult],
+    store: Any = loader,
 ) -> Outcome:
-    start_batch(conn, batch_id, source, target_date)
+    """store: 배치를 기록하는 곳. 기본은 Postgres(ingestion.loader), 클라우드는 ingestion.bq_store.BigQueryStore."""
+    store.start_batch(conn, batch_id, source, target_date)
     total = None
     try:
         result = fetch(target_date)
@@ -67,8 +69,8 @@ def run_collection(
             raise EmptyOnTradingDay(f"{source} {target_date}: 거래일 예상인데 0건 (공개 지연 또는 달력 오류)")
         if n != total:
             raise IncompleteFetch(f"{source} {target_date}: 전체 {total}건 중 {n}건만 수신 ({result.pages}페이지)")
-        loaded = complete_batch(conn, batch_id, source, target_date, result.records, total)
+        loaded = store.complete_batch(conn, batch_id, source, target_date, result.records, total)
     except Exception as e:
-        fail_batch(conn, batch_id, f"{type(e).__name__}: {e}", total)
+        store.fail_batch(conn, batch_id, f"{type(e).__name__}: {e}", total)
         raise
     return Outcome(batch_id, loaded, expected_trading)

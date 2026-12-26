@@ -4,3 +4,7 @@ dbt-core==1.12.7
 dbt-postgres==1.11.0
 dbt-bigquery==1.12.5
 psycopg[binary]
+# 클라우드 일 배치(cloud/)를 노트북에서 실행하고 테스트할 때 필요
+exchange_calendars==4.13.3
+requests
+PyYAML
