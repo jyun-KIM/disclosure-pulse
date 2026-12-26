@@ -1,0 +1,7 @@
+# 클라우드 일 배치 이미지용. dbt-core는 requirements-dbt.txt, dbt-bigquery는 requirements-bigquery.txt,
+# exchange_calendars는 requirements.txt와 같은 버전이어야 로컬과 결과가 같다 (tests/test_cloud_batch.py가 확인).
+dbt-core==1.12.7
+dbt-bigquery==1.12.5
+exchange_calendars==4.13.3
+requests==2.34.2
+PyYAML==6.0.3
